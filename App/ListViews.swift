@@ -157,22 +157,32 @@ struct NewSessionView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    ModelPicker(catalog: store.catalog, model: $model, effort: $effort, fast: $fast)
-                    TextField("What should Claude do?", text: $text, axis: .vertical)
-                        .lineLimit(4...12)
-                        .padding(12).padding(.trailing, 34).padding(.bottom, 6)
-                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(alignment: .bottomTrailing) {
-                            // Start from the box itself, like the reply composer's send arrow.
-                            Button { Task { await start() } } label: {
-                                Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
-                            }
-                            .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .padding(8)
+                    // Status at the TOP: below the box it sat under the keyboard and looked like nothing happened.
+                    if busy || error != nil {
+                        HStack(alignment: .top, spacing: 10) {
+                            if busy { ProgressView() } else { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                            Text(error ?? phase ?? "Sending…")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(error == nil ? Color.primary : Color.red)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    ModelPicker(catalog: store.catalog, model: $model, effort: $effort, fast: $fast)
                     AttachmentBar(files: $files)
-                    if let phase { Text(phase).font(.footnote).foregroundStyle(.secondary) }
-                    if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                    // Same box as the reply composer: attach menu (photos, files, camera) and Paste of images/files.
+                    HStack(alignment: .bottom, spacing: 8) {
+                        AttachMenu(files: $files)
+                        PasteTextView(text: $text, placeholder: "What should Claude do?", maxLines: 12) { files.append(contentsOf: $0) }
+                            .frame(minHeight: 90, alignment: .top)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                        Button { Task { await start() } } label: {
+                            Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+                        }
+                        .disabled(!canStart)
+                    }
                 }
                 .padding()
             }
@@ -183,7 +193,7 @@ struct NewSessionView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") { Task { await start() } }
-                        .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!canStart)
                 }
             }
         }
@@ -194,10 +204,15 @@ struct NewSessionView: View {
     }
 
     private var current: CatalogModel? { store.catalog.first { $0.name == model } }
+    private var canStart: Bool { !busy && !(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty) }
 
     private func start() async {
+        guard canStart else { return }
         busy = true
         error = nil
+        phase = "Sending…"
+        // Drop the keyboard so the status is on screen.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let bg = UIApplication.shared.beginBackgroundTask(withName: "new") {}
         defer { busy = false; UIApplication.shared.endBackgroundTask(bg) }
         do {
