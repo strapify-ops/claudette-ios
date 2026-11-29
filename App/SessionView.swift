@@ -81,7 +81,11 @@ struct SessionView: View {
                             PendingNote(action: p, error: d.session.pendingError)
                         }
                         if d.session.isWorking {
-                            HStack(spacing: 8) { ProgressView(); Text("Claude is working…").foregroundStyle(.secondary) }.font(.footnote)
+                            HStack(spacing: 8) {
+                                ProgressView(); Text("Claude is working…").foregroundStyle(.secondary)
+                                Spacer()
+                                StopButton(sessionID: id)
+                            }.font(.footnote)
                         } else if let n = d.session.needsAction, !n.isEmpty {
                             Text("Needs you: \(n)").font(.footnote).foregroundStyle(.yellow)
                         }
@@ -600,3 +604,30 @@ struct FileCard: View {
 struct PreviewItem: Identifiable { let url: URL; var id: String { url.path } }
 
 
+
+
+// Presses the desktop's Stop button for this session, like Esc on the PC.
+struct StopButton: View {
+    let sessionID: String
+    @State private var busy = false
+    @State private var msg: String?
+    var body: some View {
+        HStack(spacing: 6) {
+            if let msg { Text(msg).font(.caption).foregroundStyle(.orange).lineLimit(2) }
+            Button {
+                busy = true; msg = nil
+                Task {
+                    do {
+                        let r = try await API.shared.stop(sessionID)
+                        if r.ok != true { msg = r.error ?? "Could not stop" }
+                        else if let n = r.note { msg = n }
+                    } catch { msg = error.localizedDescription }
+                    busy = false
+                }
+            } label: {
+                Label(busy ? "Stopping…" : "Stop", systemImage: "stop.fill")
+            }
+            .buttonStyle(.bordered).tint(.red).controlSize(.small).disabled(busy)
+        }
+    }
+}

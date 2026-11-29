@@ -76,6 +76,7 @@ struct OkReply: Codable {
     var id: String?
     var path: String?
     var queued: Bool?
+    var note: String?
 }
 
 struct Suggestion: Codable { var text: String? }
@@ -194,6 +195,7 @@ final class API {
     func answer(_ id: String, askID: String, answers: [[String: Any]]) async throws -> OkReply {
         try await post("/api/sessions/\(id)/answer", json: ["id": askID, "answers": answers], timeout: 120)
     }
+    func stop(_ id: String) async throws -> OkReply { try await post("/api/sessions/\(id)/stop", timeout: 60) }
     func models() async throws -> [CatalogModel] { try await get("/api/models", as: [CatalogModel].self) }
     func archive(_ id: String, _ action: String) async throws { _ = try await post("/api/sessions/\(id)/\(action)") }
     func newSession(text: String, model: String, effort: String, fast: Bool) async throws -> String? {
