@@ -49,6 +49,10 @@ struct SessionView: View {
     @State private var suggestKey = ""
     @State private var lastSig = ""
     @FocusState private var focused: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    // Bumped when the app comes back to the front: rebuilding the list fixes iOS leaving it
+    // pushed up with an empty grey area until the owner scrolled (29 Nov).
+    @State private var listID = 0
 
     private var session: Session? { detail?.session ?? store.session(id) }
 
@@ -89,6 +93,7 @@ struct SessionView: View {
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 12).padding(.top, 8)
+                .id(listID)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
@@ -105,6 +110,11 @@ struct SessionView: View {
                 }
             }
             .onChange(of: lastSig) { _, _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                listID += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { proxy.scrollTo("end", anchor: .bottom) }
+            }
         }
         .navigationTitle(session?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
