@@ -7,16 +7,17 @@ enum Block: Identifiable {
     case user(Int, Message)
     case asst(Int, Message)
     case steps(Int, [Message], live: Bool)
+    case card(Int, Message)   // the desktop's question card or next-step box
 
     var date: Date? {
         switch self {
-        case .user(_, let m), .asst(_, let m): return MsgTime.parse(m.ts)
+        case .user(_, let m), .asst(_, let m), .card(_, let m): return MsgTime.parse(m.ts)
         case .steps(_, let run, _): return MsgTime.parse(run.first?.ts)
         }
     }
 
     var id: Int {
-        switch self { case .user(let i, _), .asst(let i, _), .steps(let i, _, _): return i }
+        switch self { case .user(let i, _), .asst(let i, _), .steps(let i, _, _), .card(let i, _): return i }
     }
 }
 
@@ -27,9 +28,11 @@ func blocks(_ msgs: [Message], working: Bool) -> [Block] {
         let m = msgs[i]
         if m.r == "user" { out.append(.user(i, m)); i += 1; continue }
         if m.r == "asst" || m.r == "file" { out.append(.asst(i, m)); i += 1; continue } // files Claude sent show inline, like a reply
+        if m.r == "ask" || m.r == "wrap" { out.append(.card(i, m)); i += 1; continue }
         let start = i
         var run: [Message] = []
-        while i < msgs.count, msgs[i].r != "user", msgs[i].r != "asst", msgs[i].r != "file" { run.append(msgs[i]); i += 1 }
+        let own: Set<String> = ["user", "asst", "file", "ask", "wrap"]
+        while i < msgs.count, !own.contains(msgs[i].r) { run.append(msgs[i]); i += 1 }
         out.append(.steps(start, run, live: working && i == msgs.count))
     }
     return out
@@ -216,6 +219,8 @@ struct BlockView: View {
                 }
                 TimeLabel(ts: m.ts)
             }
+        case .card(_, let m):
+            if m.r == "ask" { AskCard(m: m, sessionID: sessionID) } else { WrapCard(m: m, sessionID: sessionID) }
         case .steps(_, let run, let live):
             let tools = run.filter { $0.r == "tool" }
             let errs = run.filter { $0.r == "err" }.count
@@ -581,3 +586,5 @@ struct FileCard: View {
 }
 
 struct PreviewItem: Identifiable { let url: URL; var id: String { url.path } }
+
+

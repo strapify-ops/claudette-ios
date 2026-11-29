@@ -36,9 +36,27 @@ struct Message: Codable, Hashable {
     var short: String?
     var detail: String?
     var files: [SentFile]?
+    // r == "ask": the desktop's question card (server 1.24+). answered is set once it has a result.
+    var id: String?
+    var questions: [AskQuestion]?
+    var answered: String?
+    // r == "wrap": the desktop's next-step box.
+    var recap: String?
+    var ask: String?
+    var actions: [WrapAction]?
+    var done: Bool?
 
     struct SentFile: Codable, Hashable { var k: String; var name: String; var image: Bool }
 }
+
+struct AskQuestion: Codable, Hashable {
+    var question: String
+    var header: String?
+    var multiSelect: Bool?
+    var options: [AskOption]
+}
+struct AskOption: Codable, Hashable { var label: String; var description: String? }
+struct WrapAction: Codable, Hashable { var label: String; var action: String? }
 
 struct QueueItem: Codable, Hashable {
     var text: String?
@@ -172,6 +190,10 @@ final class API {
     func suggest(_ id: String) async throws -> String { try await get("/api/sessions/\(id)/suggest", as: Suggestion.self).text ?? "" }
     // Long timeout: a reply to an archived session waits on the PC while it is restored.
     func type(_ id: String, _ text: String) async throws { _ = try await post("/api/sessions/\(id)/type", json: ["text": text], timeout: 200) }
+    // Answers the desktop's question card. answers: one per question, in order.
+    func answer(_ id: String, askID: String, answers: [[String: Any]]) async throws -> OkReply {
+        try await post("/api/sessions/\(id)/answer", json: ["id": askID, "answers": answers], timeout: 120)
+    }
     func models() async throws -> [CatalogModel] { try await get("/api/models", as: [CatalogModel].self) }
     func archive(_ id: String, _ action: String) async throws { _ = try await post("/api/sessions/\(id)/\(action)") }
     func newSession(text: String, model: String, effort: String, fast: Bool) async throws -> String? {

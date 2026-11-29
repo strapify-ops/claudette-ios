@@ -7,6 +7,27 @@ struct UsageLimit: Codable, Identifiable, Hashable {
     var name: String
     var pct: Double
     var resetsAt: String?
+
+    var resetDate: Date? {
+        guard let r = resetsAt else { return nil }
+        return MsgTime.parse(r) ?? ISO8601DateFormatter().date(from: String(r.prefix(19)) + "Z")
+    }
+    // Length of the limit's window: weekly limits run 7 days, the session limit 5 hours.
+    var window: TimeInterval? {
+        if id.hasPrefix("seven_day") { return 7 * 86400 }
+        if id.hasPrefix("five_hour") { return 5 * 3600 }
+        return nil
+    }
+    // Share of the window already gone (0-1), so usage can be read against the clock.
+    var elapsed: Double? {
+        guard let w = window, let d = resetDate else { return nil }
+        return min(1, max(0, 1 - d.timeIntervalSinceNow / w))
+    }
+    // Where usage lands at reset if the rest of the window goes at the same rate.
+    var projected: Double? {
+        guard let e = elapsed, e > 0.02 else { return nil }
+        return pct / e
+    }
 }
 struct UsageReply: Codable { var limits: [UsageLimit]?; var error: String? }
 
@@ -19,6 +40,7 @@ extension API {
 
 struct UsageRing: View {
     var pct: Double
+    var pace: Double? = nil   // share of the window gone, 0-1: a tick on the ring
     var size: CGFloat = 26
     var line: CGFloat = 3.5
     var color: Color { pct >= 90 ? .red : pct >= 70 ? .orange : Theme.accent }
@@ -28,6 +50,13 @@ struct UsageRing: View {
             Circle().trim(from: 0, to: min(1, pct / 100))
                 .stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
+            if let p = pace {
+                // Time marker: usage past it means running ahead of the clock.
+                Capsule().fill(Color.primary.opacity(0.85))
+                    .frame(width: max(1.5, line * 0.5), height: line + 4)
+                    .offset(y: -size / 2)
+                    .rotationEffect(.degrees(p * 360))
+            }
         }
         .frame(width: size, height: size)
     }
@@ -42,7 +71,7 @@ struct UsageButton: View {
     var body: some View {
         Button { show = true } label: {
             HStack(spacing: 5) {
-                UsageRing(pct: top?.pct ?? 0, size: 20, line: 3)
+                UsageRing(pct: top?.pct ?? 0, pace: top?.elapsed, size: 20, line: 3)
                 if let t = top { Text("\(Int(t.pct.rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
             }
         }
@@ -71,13 +100,21 @@ struct UsageSheet: View {
                 ForEach(reply?.limits ?? []) { l in
                     HStack(spacing: 14) {
                         ZStack {
-                            UsageRing(pct: l.pct, size: 44, line: 5)
+                            UsageRing(pct: l.pct, pace: l.elapsed, size: 44, line: 5)
                             Text("\(Int(l.pct.rounded()))%").font(.caption2.bold().monospacedDigit())
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(l.name).font(.body.weight(.medium))
-                            if let r = l.resetsAt, let d = MsgTime.parse(r) ?? ISO8601DateFormatter().date(from: String(r.prefix(19)) + "Z") {
+                            if let d = l.resetDate {
                                 Text("Resets \(Self.when(d))").font(.footnote).foregroundStyle(.secondary)
+                            }
+                            if let e = l.elapsed {
+                                Text("\(Int(l.pct.rounded()))% used, \(Int((e * 100).rounded()))% of the \(l.id.hasPrefix("five_hour") ? "5 hours" : "week") gone")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                            if let p = l.projected {
+                                Text(p >= 100 ? "At this rate: runs out before reset (\(Int(p.rounded()))%)" : "At this rate: about \(Int(p.rounded()))% by reset")
+                                    .font(.footnote.weight(.medium)).foregroundStyle(p >= 100 ? .red : p >= 85 ? .orange : .green)
                             }
                         }
                     }
