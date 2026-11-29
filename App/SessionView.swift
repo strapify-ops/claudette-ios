@@ -59,7 +59,7 @@ struct SessionView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {   // not Lazy: lazy rows guessed their heights and the bottom jump landed on blank space
                     if let d = detail {
                         if d.total > d.messages.count {
                             Text("Showing the last \(d.messages.count) of \(d.total)").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
@@ -109,7 +109,9 @@ struct SessionView: View {
                     withAnimation { proxy.scrollTo("end", anchor: .bottom) }
                 }
             }
-            .onChange(of: lastSig) { _, _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: lastSig) { old, _ in
+                if old.isEmpty { proxy.scrollTo("end", anchor: .bottom) } else { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 listID += 1
