@@ -87,7 +87,7 @@ struct SessionView: View {
                                 StopButton(sessionID: id)
                             }.font(.footnote)
                         } else if let n = d.session.needsAction, !n.isEmpty {
-                            Text("Needs you: \(n)").font(.footnote).foregroundStyle(.yellow)
+                            NeedsYouCard(text: n)
                         }
                     } else if let error {
                         Text(error).foregroundStyle(.orange)
@@ -629,5 +629,22 @@ struct StopButton: View {
             }
             .buttonStyle(.bordered).tint(.red).controlSize(.small).disabled(busy)
         }
+    }
+}
+
+
+// Claude is waiting on the owner: a bold card, not a small note, so it is not missed.
+struct NeedsYouCard: View {
+    let text: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Claude needs your answer", systemImage: "exclamationmark.bubble.fill")
+                .font(.subheadline.weight(.bold)).foregroundStyle(.black)
+            Text(text).font(.body).foregroundStyle(.black)
+            Text("Reply below, or answer on your PC.").font(.caption).foregroundStyle(.black.opacity(0.7))
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.yellow, in: RoundedRectangle(cornerRadius: 14))
     }
 }

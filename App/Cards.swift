@@ -30,12 +30,13 @@ struct AskCard: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.userBubble.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(m.answered == nil && !sent ? Color.yellow : Color.clear, lineWidth: 2))
     }
 
     @ViewBuilder private func question(_ q: AskQuestion) -> some View {
         let multi = q.multiSelect == true
         HStack {
-            Label("Needs your input", systemImage: "questionmark.bubble").font(.footnote.weight(.semibold)).foregroundStyle(.yellow)
+            Label("Claude needs your answer", systemImage: "exclamationmark.bubble.fill").font(.subheadline.weight(.bold)).foregroundStyle(.yellow)
             Spacer()
             if qs.count > 1 { Text("\(page + 1) of \(qs.count)").font(.caption).foregroundStyle(.secondary) }
         }
