@@ -2,16 +2,17 @@ name: build
 # Compiles the app for the simulator and for a device (unsigned). Runs on every push that
 # touches the app, and is the first job of testflight.yml.
 on:
-  push:
+  # No push trigger: every Mac minute counts 10x against GitHub's allowance (30 Nov 2026).
+  # Run it by hand, from a pull request, or as part of testflight.yml.
+  pull_request:
     paths-ignore:
       - '**.md'
-  pull_request:
   workflow_dispatch:
   workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: true
 
 jobs:
   compile:
