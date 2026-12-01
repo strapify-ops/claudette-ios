@@ -218,8 +218,10 @@ struct BlockView: View {
             VStack(alignment: .trailing, spacing: 6) {
                 ImageStrip(keys: m.imgs ?? [], sessionID: sessionID)
                 if let t = Optional(cleanAttachmentLines(m.t ?? "", hasImages: !(m.imgs ?? []).isEmpty)), !t.isEmpty {
-                    Text(t).textSelection(.enabled)
+                    Text(t)
                         .padding(10).background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14))
+                        .messageMenu(key: "u\(m.ts ?? "")\(t.count)", text: t)
                 }
                 TimeLabel(ts: m.ts)
             }
@@ -232,6 +234,7 @@ struct BlockView: View {
                     SentFiles(files: m.files ?? [], sessionID: sessionID)
                 } else {
                     MarkdownView(text: m.t ?? "")
+                        .messageMenu(key: "a\(m.ts ?? "")\((m.t ?? "").count)", text: m.t ?? "")
                 }
                 TimeLabel(ts: m.ts)
             }

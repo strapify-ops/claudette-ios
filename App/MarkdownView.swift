@@ -14,7 +14,7 @@ struct MarkdownView: View {
             ForEach(Array(Self.parse(text).enumerated()), id: \.offset) { _, p in view(p) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder private func view(_ p: Part) -> some View {

@@ -62,6 +62,13 @@ struct SessionListView: View {
             if let n = store.pushNote {
                 Text(n).font(.footnote).foregroundStyle(.secondary).listRowBackground(Theme.card)
             }
+            if tab == 0 {
+                ForEach(store.pendingNew) { p in
+                    PendingNewRow(p: p)
+                        .listRowBackground(p.failed ? Color.red.opacity(0.28) : Theme.card)
+                        .swipeActions { Button("Dismiss", role: .destructive) { store.dismissNew(p.id) } }
+                }
+            }
             ForEach(rows) { s in
                 NavigationLink(value: s.id) { SessionRow(s: s) }
                     .listRowBackground(Theme.card)
@@ -141,6 +148,41 @@ struct SessionRow: View {
     }
 }
 
+// A new session the phone sent: there at once, red with Retry / Edit / Dismiss if it failed.
+struct PendingNewRow: View {
+    let p: PendingNew
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if p.failed {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.caption).padding(.top, 3)
+            } else {
+                ProgressView().controlSize(.mini).padding(.top, 3)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(p.text.isEmpty ? "(attachments)" : p.text).font(.body.weight(.medium)).lineLimit(2)
+                    Spacer(minLength: 6)
+                    Text(MsgTime.listStamp(p.at)).font(.caption).foregroundStyle(.tertiary)
+                }
+                Text(p.failed ? "Failed: \(p.error ?? "not started")" : p.phase)
+                    .font(.footnote).foregroundStyle(p.failed ? Color.red : Theme.accent).lineLimit(3)
+                if p.failed {
+                    HStack(spacing: 18) {
+                        Button("Retry") { store.retryNew(p.id) }.fontWeight(.semibold)
+                        Button("Edit") { store.editNew(p.id) }
+                        Button("Dismiss") { store.dismissNew(p.id) }.foregroundStyle(.secondary)
+                    }
+                    .font(.footnote).buttonStyle(.borderless).padding(.top, 2)
+                }
+                Text("\(p.model) · \(p.effort)").font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 struct NewSessionView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
@@ -208,31 +250,12 @@ struct NewSessionView: View {
 
     private func start() async {
         guard canStart else { return }
-        busy = true
-        error = nil
-        phase = "Sending…"
-        // Drop the keyboard so the status is on screen.
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        let bg = UIApplication.shared.beginBackgroundTask(withName: "new") {}
-        defer { busy = false; UIApplication.shared.endBackgroundTask(bg) }
-        do {
-            var paths: [String] = []
-            if !files.isEmpty {
-                phase = "Uploading 0%. Keep CodeBypass open."
-                paths = try await store.uploadAll(files) { phase = "Uploading \(Int($0 * 100))%. Keep CodeBypass open." }
-            }
-            phase = "Starting on your PC…"
-            let id = try await API.shared.newSession(text: withPaths(text.trimmingCharacters(in: .whitespacesAndNewlines), paths), model: model, effort: effort, fast: fast && current?.fast == true)
-            text = ""
-            files = []
-            Drafts.clear("new")
-            await store.loadList()
-            dismiss()
-            if let id { store.open(id) }
-        } catch {
-            phase = nil
-            self.error = "Not started: \(error.localizedDescription)"
-        }
+        // Hand off and close at once: the session shows in the list straight away, red with Retry if the PC never starts it.
+        store.startNew(text: text.trimmingCharacters(in: .whitespacesAndNewlines), files: files, model: model, effort: effort, fast: fast && current?.fast == true)
+        text = ""
+        files = []
+        Drafts.clear("new")
+        dismiss()
     }
 }
 

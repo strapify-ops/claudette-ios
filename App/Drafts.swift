@@ -71,4 +71,22 @@ enum Drafts {
         }
     }
     static func clearRaw(_ dirName: String) { try? FileManager.default.removeItem(at: root.appendingPathComponent(dirName)) }
+
+    // MARK: new sessions on their way to the PC (meta = model, effort, fast joined by \u{1})
+
+    static func saveNew(_ id: UUID, text: String, files: [Attachment], meta: String) {
+        save("newinflight/" + id.uuidString, text: text, files: files, session: meta, item: id.uuidString)
+    }
+    static func clearNew(_ id: UUID) { clear("newinflight/" + id.uuidString) }
+
+    static func leftoverNew() -> [(UUID, String, [Attachment], String)] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return [] }
+        return names.filter { $0.hasPrefix("newinflight_") }.compactMap { n in
+            guard let data = try? Data(contentsOf: root.appendingPathComponent(n).appendingPathComponent("draft.json")),
+                  let m = try? JSONDecoder().decode(Manifest.self, from: data),
+                  let item = m.item, let id = UUID(uuidString: item) else { return nil }
+            let (text, files) = load(n.replacingOccurrences(of: "newinflight_", with: "newinflight/"))
+            return (id, text, files, m.session ?? "")
+        }
+    }
 }

@@ -14,6 +14,19 @@ struct Outgoing: Identifiable, Hashable {
     enum State: Hashable { case uploading, sending, sent, failed }
 }
 
+// A new session sent from the phone: in the list at once, red if the PC never started it.
+struct PendingNew: Identifiable, Hashable {
+    let id: UUID
+    var text: String
+    var model: String
+    var effort: String
+    var fast: Bool
+    var phase = "Sending…"
+    var failed = false
+    var error: String?
+    var at = Date()
+}
+
 @MainActor
 final class Store: ObservableObject {
     static let shared = Store()
@@ -27,6 +40,8 @@ final class Store: ObservableObject {
     @Published var lastLoad: Date?
     @Published var catalog: [CatalogModel] = []
     @Published var showNew = false
+    @Published var pendingNew: [PendingNew] = []
+    private var pendingFiles: [UUID: [Attachment]] = [:]
     var openLatestWhenLoaded = false
     private var retryFiles: [UUID: [Attachment]] = [:]
 
@@ -41,6 +56,72 @@ final class Store: ObservableObject {
             retryFiles[o.id] = files
             Drafts.clearRaw(dirName)
             Drafts.saveInflight(o.id, session: sid, text: text, files: files)
+        }
+        // New sessions the app never heard back about come back red, ready to retry.
+        for (id, text, files, meta) in Drafts.leftoverNew() {
+            let m = meta.components(separatedBy: "\u{1}")
+            var p = PendingNew(id: id, text: text, model: m.first ?? "", effort: m.count > 1 ? m[1] : "", fast: m.count > 2 && m[2] == "1")
+            p.failed = true
+            p.error = "CodeBypass closed before your PC confirmed this. Check the list in case it started, else Retry."
+            pendingNew.append(p)
+            pendingFiles[id] = files
+        }
+    }
+
+    // MARK: new sessions
+
+    func startNew(text: String, files: [Attachment], model: String, effort: String, fast: Bool) {
+        let p = PendingNew(id: UUID(), text: text, model: model, effort: effort, fast: fast)
+        pendingNew.insert(p, at: 0)
+        pendingFiles[p.id] = files
+        Drafts.saveNew(p.id, text: text, files: files, meta: [model, effort, fast ? "1" : "0"].joined(separator: "\u{1}"))
+        runNew(p.id)
+    }
+
+    func retryNew(_ id: UUID) {
+        updateNew(id) { $0.failed = false; $0.error = nil; $0.phase = "Sending…"; $0.at = Date() }
+        runNew(id)
+    }
+
+    func dismissNew(_ id: UUID) {
+        pendingNew.removeAll { $0.id == id }
+        pendingFiles[id] = nil
+        Drafts.clearNew(id)
+    }
+
+    // Back into the New session sheet to change it before sending again.
+    func editNew(_ id: UUID) {
+        guard let p = pendingNew.first(where: { $0.id == id }) else { return }
+        Drafts.save("new", text: p.text, files: pendingFiles[id] ?? [])
+        dismissNew(id)
+        showNew = true
+    }
+
+    private func updateNew(_ id: UUID, _ f: (inout PendingNew) -> Void) {
+        guard let i = pendingNew.firstIndex(where: { $0.id == id }) else { return }
+        f(&pendingNew[i])
+    }
+
+    private func runNew(_ id: UUID) {
+        guard let p = pendingNew.first(where: { $0.id == id }) else { return }
+        let files = pendingFiles[id] ?? []
+        let bg = UIApplication.shared.beginBackgroundTask(withName: "new") {}
+        Task {
+            defer { UIApplication.shared.endBackgroundTask(bg) }
+            do {
+                var paths: [String] = []
+                if !files.isEmpty {
+                    updateNew(id) { $0.phase = "Uploading 0%. Keep CodeBypass open." }
+                    paths = try await uploadAll(files) { f in self.updateNew(id) { $0.phase = "Uploading \(Int(f * 100))%. Keep CodeBypass open." } }
+                }
+                updateNew(id) { $0.phase = "Sent. Starting on your PC…" }
+                let sid = try await API.shared.newSession(text: withPaths(p.text, paths), model: p.model, effort: p.effort, fast: p.fast)
+                await loadList()
+                dismissNew(id)
+                if let sid, path.isEmpty { open(sid) }
+            } catch {
+                updateNew(id) { $0.failed = true; $0.error = error.localizedDescription }
+            }
         }
     }
 
