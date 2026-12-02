@@ -10,17 +10,20 @@ struct SetupView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section { PairView().padding(.vertical, 6) }
                 Section {
+                    DisclosureGroup("Advanced: address and token") {
                     TextField("http://100.x.x.x:8787", text: $server)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("Access token", text: $token)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                } header: { Text("Your PC") } footer: {
-                    Text("The Claude Phone server address over Tailscale, and the token from its config.json. Both are kept in this phone's Keychain.")
+                    if let error { Text(error).foregroundStyle(.red) }
+                    Button(checking ? "Checking…" : "Sign in") { Task { await check() } }
+                        .disabled(checking || server.isEmpty || token.isEmpty)
+                    }
+                } footer: {
+                    Text("Advanced is for a PC you set up by hand: its address over Tailscale and the token from its config.json.")
                 }
-                if let error { Text(error).foregroundStyle(.red) }
-                Button(checking ? "Checking…" : "Sign in") { Task { await check() } }
-                    .disabled(checking || server.isEmpty || token.isEmpty)
             }
             .scrollContentBackground(.hidden)
             .background(Theme.bg)
@@ -104,7 +107,8 @@ struct SessionListView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Text("CodeBypass \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
-                    Button("Sign out", role: .destructive) { store.signOut() }
+                    if Pairing.isPaired { Text("Paired with \(Keychain.get("pcName") ?? "your PC")") }
+                    Button(Pairing.isPaired ? "Unpair this phone" : "Sign out", role: .destructive) { store.signOut() }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }

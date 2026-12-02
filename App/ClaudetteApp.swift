@@ -73,6 +73,11 @@ struct RootView: View {
             if p == .active { store.foreground() } else { store.background() }
         }
         .onAppear { store.foreground() }
+        // The iPhone Camera app opens a scanned pairing code here.
+        .onOpenURL { url in
+            guard url.scheme == "codebypass", !store.configured else { return }
+            store.pendingPairLink = url.absoluteString
+        }
         // A session picked from Spotlight search.
         .onContinueUserActivity(CSSearchableItemActionType) { a in
             if let id = a.userInfo?[CSSearchableItemActivityIdentifier] as? String { store.open(id) }

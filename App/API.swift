@@ -116,7 +116,8 @@ enum Keychain {
         guard let value else { return }
         var add = q
         add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        // This device only: never restored to another phone or synced to iCloud.
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
     }
 }
@@ -128,7 +129,7 @@ enum APIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .server(let s): return s
-        case .signedOut: return "The token was refused. Sign in again."
+        case .signedOut: return "Your PC no longer accepts this phone. Pair it again."
         }
     }
 }
@@ -138,7 +139,7 @@ final class API {
 
     var baseURL: URL? { Keychain.get("server").flatMap { URL(string: $0) } }
     var token: String? { Keychain.get("token") }
-    var isConfigured: Bool { baseURL != nil && !(token ?? "").isEmpty }
+    var isConfigured: Bool { baseURL != nil && (!(token ?? "").isEmpty || Pairing.isPaired) }
 
     let session: URLSession = {
         let c = URLSessionConfiguration.default
@@ -146,14 +147,21 @@ final class API {
         c.timeoutIntervalForResource = 60 * 30
         c.httpShouldSetCookies = false
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: c)
+        // The delegate accepts only the paired PC's own certificate.
+        return URLSession(configuration: c, delegate: PinningDelegate.shared, delegateQueue: nil)
     }()
 
     func request(_ path: String, method: String = "GET") throws -> URLRequest {
-        guard let base = baseURL, let token else { throw APIError.signedOut }
+        guard let base = baseURL else { throw APIError.signedOut }
         guard let url = URL(string: path, relativeTo: base) else { throw APIError.server("Bad path") }
         var r = URLRequest(url: url)
         r.httpMethod = method
+        // A paired phone signs each request with its own key.
+        if let id = Keychain.get("deviceId"), let secret = Keychain.get("deviceSecret"), !secret.isEmpty {
+            r.setValue("CodeBypass \(id).\(secret)", forHTTPHeaderField: "Authorization")
+            return r
+        }
+        guard let token else { throw APIError.signedOut }
         // The server reads the token from the cp_token cookie (or ?t=, which redirects).
         r.setValue("cp_token=\(token.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? token)", forHTTPHeaderField: "Cookie")
         return r

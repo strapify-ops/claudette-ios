@@ -40,6 +40,8 @@ final class Store: ObservableObject {
     @Published var lastLoad: Date?
     @Published var catalog: [CatalogModel] = []
     @Published var showNew = false
+    @Published var pendingPairLink: String?   // a codebypass://pair link opened from the Camera app
+    private var lastHostSearch = Date.distantPast
     @Published var pendingNew: [PendingNew] = []
     private var pendingFiles: [UUID: [Attachment]] = [:]
     var openLatestWhenLoaded = false
@@ -157,10 +159,17 @@ final class Store: ObservableObject {
             listError = nil
             lastLoad = Date()
         } catch APIError.signedOut {
+            // "Remove this phone" on the PC: back to the pairing screen.
+            if Pairing.isPaired { signOut(tellPC: false); return }
             listError = APIError.signedOut.localizedDescription
         } catch {
             if (error as? URLError)?.code == .cancelled { return }
             listError = "Can't reach your PC: \(error.localizedDescription)"
+            // Away from home Wi-Fi the PC may answer on another of its addresses.
+            if Pairing.isPaired, Date().timeIntervalSince(lastHostSearch) > 15 {
+                lastHostSearch = Date()
+                if await Pairing.findPC() { await loadList() }
+            }
         }
     }
 
@@ -174,7 +183,20 @@ final class Store: ObservableObject {
         foreground()
     }
 
-    func signOut() {
+    func paired() {
+        configured = API.shared.isConfigured
+        listError = nil
+        foreground()
+    }
+
+    func signOut(tellPC: Bool = true) {
+        if Pairing.isPaired {
+            // Ask the PC to forget this phone's key too.
+            if tellPC, let req = try? API.shared.request("/api/pair/me", method: "DELETE") {
+                Task.detached { _ = try? await API.shared.session.data(for: req) }
+            }
+            Pairing.forget()
+        }
         Keychain.set("token", nil)
         poll?.cancel()
         sessions = []
