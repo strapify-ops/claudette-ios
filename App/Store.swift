@@ -27,9 +27,45 @@ struct PendingNew: Identifiable, Hashable {
     var at = Date()
 }
 
+// A popup window on the PC (firewall prompt, "are you sure" box) that can block typing into Claude.
+struct PCPopup: Codable, Identifiable, Hashable {
+    var h: Int64
+    var title: String?
+    var app: String?
+    var front: Bool?
+    var secure: Bool?
+    var text: String?
+    var controls: [Control]
+    var id: Int64 { h }
+    struct Control: Codable, Hashable { var name: String; var kind: String; var on: Bool? }
+}
+
 @MainActor
 final class Store: ObservableObject {
     static let shared = Store()
+    @Published var popups: [PCPopup] = []
+    @Published var popupNote: String?
+
+    // Looks for popups on the PC: after a failed send/start, on pull-to-refresh, or from the menu.
+    func checkPopups(say: Bool = false) async {
+        do {
+            popups = try await API.shared.popups()
+            popupNote = say && popups.isEmpty ? "No popups open on your PC." : nil
+        } catch {
+            if say { popupNote = "Couldn't read PC popups: \(error.localizedDescription)" }
+        }
+    }
+
+    func press(_ p: PCPopup, _ c: PCPopup.Control) async {
+        do {
+            try await API.shared.pressPopup(p.h, c.name)
+            popupNote = nil
+        } catch {
+            popupNote = "Couldn't press \(c.name): \(error.localizedDescription)"
+        }
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        await checkPopups()
+    }
 
     @Published var configured = API.shared.isConfigured
     @Published var sessions: [Session] = []
@@ -123,6 +159,7 @@ final class Store: ObservableObject {
                 if let sid, path.isEmpty { open(sid) }
             } catch {
                 updateNew(id) { $0.failed = true; $0.error = error.localizedDescription }
+                await checkPopups()
             }
         }
     }
@@ -255,6 +292,7 @@ final class Store: ObservableObject {
                 Drafts.clearInflight(itemID)
             } catch {
                 update(id, itemID) { $0.state = .failed; $0.error = error.localizedDescription }
+                await checkPopups()
             }
         }
     }

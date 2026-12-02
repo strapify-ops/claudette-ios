@@ -65,6 +65,12 @@ struct SessionListView: View {
             if let n = store.pushNote {
                 Text(n).font(.footnote).foregroundStyle(.secondary).listRowBackground(Theme.card)
             }
+            if let n = store.popupNote {
+                Text(n).font(.footnote).foregroundStyle(.secondary).listRowBackground(Theme.card)
+            }
+            ForEach(store.popups) { p in
+                PopupCard(p: p).listRowBackground(Color.yellow.opacity(0.18))
+            }
             if tab == 0 {
                 ForEach(store.pendingNew) { p in
                     PendingNewRow(p: p)
@@ -88,7 +94,7 @@ struct SessionListView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.bg)
         .searchable(text: $query, prompt: "Search sessions")
-        .refreshable { await store.loadList() }
+        .refreshable { await store.loadList(); await store.checkPopups() }
         .safeAreaInset(edge: .top) {
             Picker("", selection: $tab) { Text("Active").tag(0); Text("Archived").tag(1) }
                 .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6).background(Theme.bg)
@@ -108,6 +114,7 @@ struct SessionListView: View {
                 Menu {
                     Text("CodeBypass \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
                     if Pairing.isPaired { Text("Paired with \(Keychain.get("pcName") ?? "your PC")") }
+                    Button { Task { await store.checkPopups(say: true) } } label: { Label("Popups on my PC", systemImage: "macwindow.badge.plus") }
                     Button(Pairing.isPaired ? "Unpair this phone" : "Sign out", role: .destructive) { store.signOut() }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
@@ -149,6 +156,54 @@ struct SessionRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+// A popup open on the PC: its title, text and buttons; tapping one presses it on the PC.
+struct PopupCard: View {
+    let p: PCPopup
+    @EnvironmentObject var store: Store
+    @State private var busy: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: p.secure == true ? "lock.fill" : "macwindow").foregroundStyle(.yellow)
+                Text(p.title?.isEmpty == false ? p.title! : "Popup").font(.subheadline.weight(.semibold)).lineLimit(2)
+                Spacer(minLength: 4)
+                if let a = p.app, !a.isEmpty { Text(a).font(.caption2).foregroundStyle(.tertiary) }
+            }
+            if let t = p.text, !t.isEmpty { Text(t).font(.footnote).foregroundStyle(.secondary) }
+            ForEach(p.controls.filter { $0.kind == "check" }, id: \.name) { c in
+                Button { press(c) } label: {
+                    Label(c.name, systemImage: c.on == true ? "checkmark.square.fill" : "square").font(.footnote)
+                }.buttonStyle(.borderless).disabled(busy != nil)
+            }
+            let buttons = p.controls.filter { $0.kind != "check" }
+            if !buttons.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(buttons, id: \.name) { c in
+                            Button { press(c) } label: {
+                                HStack(spacing: 4) {
+                                    if busy == c.name { ProgressView().controlSize(.mini) }
+                                    Text(c.name)
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Theme.card, in: Capsule())
+                            }.buttonStyle(.borderless).disabled(busy != nil)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func press(_ c: PCPopup.Control) {
+        busy = c.name
+        Task { await store.press(p, c); busy = nil }
     }
 }
 

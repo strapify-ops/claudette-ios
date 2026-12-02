@@ -206,6 +206,9 @@ final class API {
     func stop(_ id: String) async throws -> OkReply { try await post("/api/sessions/\(id)/stop", timeout: 60) }
     func models() async throws -> [CatalogModel] { try await get("/api/models", as: [CatalogModel].self) }
     func archive(_ id: String, _ action: String) async throws { _ = try await post("/api/sessions/\(id)/\(action)") }
+    // Popups on the PC (server 1.27+): dialogs holding the front, read and pressed from the phone.
+    func popups() async throws -> [PCPopup] { try await get("/api/popups", as: [PCPopup].self) }
+    func pressPopup(_ h: Int64, _ control: String) async throws { _ = try await post("/api/popups/press", json: ["h": h, "control": control]) }
     func newSession(text: String, model: String, effort: String, fast: Bool) async throws -> String? {
         try await post("/api/new", json: ["text": text, "model": model, "effort": effort, "fast": fast], timeout: 120).id
     }
