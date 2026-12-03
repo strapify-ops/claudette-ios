@@ -7,3 +7,7 @@ DerivedData/
 *.p8
 *.p12
 *.mobileprovision
+Interop/.build/
+Interop/Sources/Interop/E2E.swift
+Interop/vectors.json
+Interop/swift-out.json

@@ -1,0 +1,24 @@
+name: interop
+# The phone's encryption (App/E2E.swift) against the PC's (Interop/e2e.js), on Linux (cheap minutes).
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'App/E2E.swift'
+      - 'Interop/**'
+      - '.github/workflows/interop.yml'
+
+jobs:
+  interop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vectors from the PC side
+        run: cd Interop && node make-vectors.js > vectors.json
+      - name: Swift side
+        run: |
+          cp App/E2E.swift Interop/Sources/Interop/E2E.swift
+          cd Interop && swift run -c release Interop vectors.json swift-out.json
+      - name: PC side opens the phone's request
+        run: cd Interop && node verify.js vectors.json swift-out.json

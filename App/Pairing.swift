@@ -46,7 +46,14 @@ final class PinningDelegate: NSObject, URLSessionDelegate {
         if !loaded { cached = Keychain.get("certPin"); loaded = true }
         return cached
     }
-    func reload() { lock.lock(); loaded = false; lock.unlock() }
+    func reload() { lock.lock(); loaded = false; relayLoaded = false; lock.unlock() }
+    private var relayLoaded = false
+    private var cachedRelayHost: String?
+    var relayHost: String? {
+        lock.lock(); defer { lock.unlock() }
+        if !relayLoaded { cachedRelayHost = Keychain.get("relayUrl").flatMap { URL(string: $0)?.host }; relayLoaded = true }
+        return cachedRelayHost
+    }
     func forgetSeen() { seen = nil }
 
     static func fingerprint(_ trust: SecTrust) -> Data? {
@@ -66,6 +73,8 @@ final class PinningDelegate: NSObject, URLSessionDelegate {
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust else { return completionHandler(.performDefaultHandling, nil) }
+        // The relay is an ordinary public site with an ordinary certificate: no pin there.
+        if pending == nil, !learning, challenge.protectionSpace.host == relayHost { return completionHandler(.performDefaultHandling, nil) }
         let want = pending ?? pin
         guard let fp = Self.fingerprint(trust)?.base64url else { return completionHandler(.cancelAuthenticationChallenge, nil) }
         if learning && pending == nil {
@@ -77,10 +86,15 @@ final class PinningDelegate: NSObject, URLSessionDelegate {
     }
 }
 
-struct PairReply: Codable { var ok: Bool?; var id: String?; var secret: String?; var pc: String?; var error: String? }
+struct PairReply: Codable {
+    var ok: Bool?; var id: String?; var secret: String?; var pc: String?; var error: String?
+    // How to reach the PC: its current addresses, its encryption key and the relay (server 1.29+).
+    var addresses: [String]?; var pcPub: String?; var relay: RelayInfo?
+    struct RelayInfo: Codable { var url: String?; var pcId: String?; var token: String? }
+}
 
 enum Pairing {
-    struct Result { var server: String; var id: String; var secret: String; var pin: String; var hosts: [String]; var port: Int; var pc: String }
+    struct Result { var server: String; var id: String; var secret: String; var pin: String; var hosts: [String]; var port: Int; var pc: String; var reply: PairReply }
 
     static var isPaired: Bool { !(Keychain.get("deviceSecret") ?? "").isEmpty }
 
@@ -115,7 +129,7 @@ enum Pairing {
                 let r = try JSONDecoder().decode(PairReply.self, from: data)
                 guard r.ok == true, let id = r.id, let secret = r.secret else { throw APIError.server(r.error ?? "The PC refused the code.") }
                 guard let pin = link.pin ?? d.seen else { throw APIError.server("The PC's certificate could not be read.") }
-                return Result(server: "https://\(host):\(link.port)", id: id, secret: secret, pin: pin, hosts: link.hosts, port: link.port, pc: r.pc ?? link.pcName ?? "your PC")
+                return Result(server: "https://\(host):\(link.port)", id: id, secret: secret, pin: pin, hosts: link.hosts, port: link.port, pc: r.pc ?? link.pcName ?? "your PC", reply: r)
             } catch let e as APIError { throw e }  // the PC answered: no point trying its other addresses
             catch { last = (error as? URLError)?.code == .cancelled ? APIError.server("That is not the PC this code came from.") : last }
         }
@@ -130,7 +144,24 @@ enum Pairing {
         Keychain.set("certPin", r.pin)
         Keychain.set("hosts", r.hosts.joined(separator: ","))
         Keychain.set("pcName", r.pc)
+        saveReach(r.reply)
         PinningDelegate.shared.reload()
+        Transport.shared.route = .direct
+    }
+
+    // Keeps what the PC says about reaching it: addresses for home, key and relay for away.
+    static func saveReach(_ r: PairReply) {
+        if let a = r.addresses, !a.isEmpty {
+            let old = (Keychain.get("hosts") ?? "").split(separator: ",").map(String.init)
+            let all = a + old.filter { !a.contains($0) }
+            if all != old { Keychain.set("hosts", all.prefix(8).joined(separator: ",")); PinningDelegate.shared.reload() }
+        }
+        if let k = r.pcPub, !k.isEmpty, Keychain.get("pcPub") != k { Keychain.set("pcPub", k) }
+        if let u = r.relay?.url, let p = r.relay?.pcId {
+            if Keychain.get("relayUrl") != u { Keychain.set("relayUrl", u); PinningDelegate.shared.reload() }
+            if Keychain.get("relayPcId") != p { Keychain.set("relayPcId", p) }
+            if let t = r.relay?.token, !t.isEmpty { Keychain.set("relayToken", t) }
+        }
     }
 
     // Tells the PC to forget a key (best effort), without it being saved here.
@@ -146,7 +177,8 @@ enum Pairing {
     }
 
     static func forget() {
-        for k in ["deviceId", "deviceSecret", "certPin", "hosts", "pcName"] { Keychain.set(k, nil) }
+        for k in ["deviceId", "deviceSecret", "certPin", "hosts", "pcName", "pcPub", "relayUrl", "relayPcId", "relayToken"] { Keychain.set(k, nil) }
+        Transport.shared.route = .direct
         PinningDelegate.shared.reload()
     }
 

@@ -33,7 +33,7 @@ struct UsageReply: Codable { var limits: [UsageLimit]?; var error: String? }
 
 extension API {
     func usage() async throws -> UsageReply {
-        let (d, _) = try await session.data(for: try request("/api/usage"))
+        let (d, _) = try await send(try request("/api/usage"))
         return try JSONDecoder().decode(UsageReply.self, from: d)
     }
 }

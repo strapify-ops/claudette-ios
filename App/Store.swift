@@ -174,6 +174,8 @@ final class Store: ObservableObject {
         guard configured else { return }
         poll?.cancel()
         poll = Task { [weak self] in
+            // Home Wi-Fi or away? Decide before the first request so it doesn't wait on a dead address.
+            await Transport.shared.refresh(force: true)
             while !Task.isCancelled {
                 await self?.loadList()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -205,7 +207,9 @@ final class Store: ObservableObject {
             // Away from home Wi-Fi the PC may answer on another of its addresses.
             if Pairing.isPaired, Date().timeIntervalSince(lastHostSearch) > 15 {
                 lastHostSearch = Date()
-                if await Pairing.findPC() { await loadList() }
+                let was = Transport.shared.route
+                let now = await Transport.shared.refresh(force: true)
+                if now == .relay || was == .relay { await loadList() }
             }
         }
     }

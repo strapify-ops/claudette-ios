@@ -167,18 +167,48 @@ final class API {
         return r
     }
 
-    private func check(_ data: Data, _ resp: URLResponse) throws {
-        guard let h = resp as? HTTPURLResponse else { return }
-        if h.statusCode == 401 { throw APIError.signedOut }
-        if h.statusCode >= 400 {
+    private func check(_ data: Data, _ status: Int) throws {
+        if status == 401 { throw APIError.signedOut }
+        if status >= 400 {
             let e = (try? JSONDecoder().decode(OkReply.self, from: data))?.error
-            throw APIError.server(e ?? "Server said \(h.statusCode)")
+            throw APIError.server(e ?? "Server said \(status)")
+        }
+    }
+
+    // A request built for one address of the PC, pointed at the address in use now.
+    private func rebased(_ req: URLRequest) -> URLRequest {
+        guard Pairing.isPaired, let base = baseURL, let u = req.url, u.host != base.host || u.port != base.port,
+              var c = URLComponents(url: u, resolvingAgainstBaseURL: true) else { return req }
+        c.scheme = base.scheme; c.host = base.host; c.port = base.port
+        var r = req
+        r.url = c.url
+        return r
+    }
+
+    private func direct(_ req: URLRequest) async throws -> (Data, Int) {
+        let (d, r) = try await session.data(for: rebased(req))
+        return (d, (r as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    // One request to the PC: straight to it when it answers on the local network (or Tailscale),
+    // otherwise sealed end to end and passed through the relay.
+    func send(_ req: URLRequest) async throws -> (Data, Int) {
+        let t = Transport.shared
+        if t.route == .relay {
+            // Once a minute, see whether the PC is reachable directly again.
+            if await t.refresh() == .relay { return try await Relay.perform(req) }
+            return try await direct(req)
+        }
+        do { return try await direct(req) }
+        catch let e as URLError where e.code != .cancelled && t.relayReady {
+            if await t.refresh(force: true) == .relay { return try await Relay.perform(req) }
+            throw e
         }
     }
 
     func get<T: Decodable>(_ path: String, as: T.Type) async throws -> T {
-        let (d, r) = try await session.data(for: try request(path))
-        try check(d, r)
+        let (d, status) = try await send(try request(path))
+        try check(d, status)
         return try JSONDecoder().decode(T.self, from: d)
     }
 
@@ -187,10 +217,10 @@ final class API {
         req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: json)
-        let (d, r) = try await session.data(for: req)
+        let (d, status) = try await send(req)
         let reply = (try? JSONDecoder().decode(OkReply.self, from: d)) ?? OkReply()
-        if (r as? HTTPURLResponse)?.statusCode == 401 { throw APIError.signedOut }
-        if reply.ok != true { throw APIError.server(reply.error ?? "Server said \((r as? HTTPURLResponse)?.statusCode ?? 0)") }
+        if status == 401 { throw APIError.signedOut }
+        if reply.ok != true { throw APIError.server(reply.error ?? "Server said \(status)") }
         return reply
     }
 
@@ -218,8 +248,8 @@ final class API {
 
     func imageData(session id: String, key: String) async throws -> Data {
         // "i…" keys are transcript images, "f…" keys are files Claude sent with SendUserFile.
-        let (d, r) = try await session.data(for: try request("/api/sessions/\(id)/\(key.hasPrefix("f") ? "file" : "img")/\(key)"))
-        try check(d, r)
+        let (d, status) = try await send(try request("/api/sessions/\(id)/\(key.hasPrefix("f") ? "file" : "img")/\(key)"))
+        try check(d, status)
         return d
     }
 
@@ -228,9 +258,18 @@ final class API {
         var req = try request("/api/upload", method: "POST")
         req.setValue(file.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file", forHTTPHeaderField: "X-Filename")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let delegate = ProgressDelegate(progress)
-        let (d, r) = try await session.upload(for: req, from: file.data, delegate: delegate)
-        try check(d, r)
+        let d: Data
+        if Transport.shared.route == .relay {
+            // Away from home: the file goes up in sealed pieces through the relay.
+            let (body, status) = try await Relay.upload(name: file.name, data: file.data, progress: progress)
+            try check(body, status)
+            d = body
+        } else {
+            let delegate = ProgressDelegate(progress)
+            let (body, r) = try await session.upload(for: rebased(req), from: file.data, delegate: delegate)
+            try check(body, (r as? HTTPURLResponse)?.statusCode ?? 0)
+            d = body
+        }
         guard let path = (try? JSONDecoder().decode(OkReply.self, from: d))?.path else { throw APIError.server("\(file.name): no path back") }
         return path
     }

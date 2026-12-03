@@ -113,7 +113,10 @@ struct SessionListView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Text("CodeBypass \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
-                    if Pairing.isPaired { Text("Paired with \(Keychain.get("pcName") ?? "your PC")") }
+                    if Pairing.isPaired {
+                        Text("Paired with \(Keychain.get("pcName") ?? "your PC")")
+                        Text(Transport.shared.route == .relay ? "Connected through the relay (encrypted end to end)" : "Connected directly to your PC")
+                    }
                     Button { Task { await store.checkPopups(say: true) } } label: { Label("Popups on my PC", systemImage: "macwindow.badge.plus") }
                     Button(Pairing.isPaired ? "Unpair this phone" : "Sign out", role: .destructive) { store.signOut() }
                 } label: { Image(systemName: "ellipsis.circle") }
