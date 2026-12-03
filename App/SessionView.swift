@@ -405,6 +405,7 @@ struct AttachMenu: View {
 
 struct AttachmentBar: View {
     @Binding var files: [Attachment]
+    @State private var viewing: ViewedAttachment?
 
     var body: some View {
         if !files.isEmpty {
@@ -414,7 +415,9 @@ struct AttachmentBar: View {
                         ZStack(alignment: .topTrailing) {
                             Group {
                                 if let p = f.preview {
+                                    // Tap to see it full screen, and to draw or write on it before sending.
                                     Image(uiImage: p).resizable().scaledToFill()
+                                        .onTapGesture { viewing = ViewedAttachment(id: f.id, image: p) }
                                 } else {
                                     VStack { Image(systemName: "doc"); Text(f.name).font(.caption2).lineLimit(2) }.padding(4)
                                 }
@@ -427,8 +430,20 @@ struct AttachmentBar: View {
                     }
                 }.padding(.top, 4)
             }
+            .fullScreenCover(item: $viewing) { v in
+                ZoomImage(image: v.image, edit: { edited in
+                    // The edited copy takes the original's place in the message.
+                    guard let i = files.firstIndex(where: { $0.id == v.id }), let a = Attachment.photo(edited, name: "edited") else { return }
+                    files[i] = a
+                }) { viewing = nil }
+            }
         }
     }
+}
+
+struct ViewedAttachment: Identifiable {
+    let id: UUID
+    let image: UIImage
 }
 
 struct CameraPicker: UIViewControllerRepresentable {
