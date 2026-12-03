@@ -338,6 +338,13 @@ struct Composer: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background(.bar)
+        // A swipe down that starts on the reply bar closes the keyboard at once, so the finger
+        // never lands on keys while the keyboard is still up.
+        .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { g in
+            if g.translation.height > 12, abs(g.translation.height) > abs(g.translation.width) {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+        })
     }
 }
 

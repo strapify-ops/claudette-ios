@@ -54,6 +54,7 @@ struct PasteTextView: UIViewRepresentable {
 }
 
 final class PastingTextView: UITextView {
+    private let panDelegate = AlongsideOthers()
     var onFiles: (([Attachment]) -> Void)?
     let placeholderLabel = UILabel()
 
@@ -64,6 +65,11 @@ final class PastingTextView: UITextView {
         placeholderLabel.numberOfLines = 1
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(placeholderLabel)
+        // Swiping down from inside the box closes the keyboard (unless the text itself is scrolling).
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(swipedDown(_:)))
+        pan.cancelsTouchesInView = false
+        pan.delegate = panDelegate
+        addGestureRecognizer(pan)
         NSLayoutConstraint.activate([
             placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
             placeholderLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
@@ -71,6 +77,13 @@ final class PastingTextView: UITextView {
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func swipedDown(_ g: UIPanGestureRecognizer) {
+        let t = g.translation(in: self)
+        guard g.state == .changed, t.y > 12, abs(t.y) > abs(t.x), isFirstResponder else { return }
+        if isScrollEnabled && contentOffset.y > 0 { return }
+        resignFirstResponder()
+    }
 
     private var clipboardHasFiles: Bool {
         let pb = UIPasteboard.general
@@ -110,4 +123,9 @@ final class PastingTextView: UITextView {
             super.paste(sender)
         }
     }
+}
+
+// Lets the swipe-down recogniser run next to the text view's own gestures.
+final class AlongsideOthers: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }

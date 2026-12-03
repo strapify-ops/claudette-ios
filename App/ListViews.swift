@@ -57,7 +57,8 @@ struct SessionListView: View {
 
     private var rows: [Session] {
         store.sessions
-            .filter { tab == 0 ? !$0.archived : $0.archived }
+            // Active = sessions you started; Scheduled = runs a scheduled task started by itself.
+            .filter { tab == 2 ? $0.archived : (!$0.archived && $0.isScheduled == (tab == 1)) }
             .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || ($0.summary ?? "").localizedCaseInsensitiveContains(query) }
             .sorted { ($0.lastMessageAt ?? $0.activity ?? 0) > ($1.lastMessageAt ?? $1.activity ?? 0) }
     }
@@ -104,7 +105,7 @@ struct SessionListView: View {
         .searchable(text: $query, prompt: "Search sessions")
         .refreshable { await store.loadList(); await store.checkPopups() }
         .safeAreaInset(edge: .top) {
-            Picker("", selection: $tab) { Text("Active").tag(0); Text("Archived").tag(1) }
+            Picker("", selection: $tab) { Text("Active").tag(0); Text("Scheduled").tag(1); Text("Archived").tag(2) }
                 .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6).background(Theme.bg)
         }
         .overlay(alignment: .bottomTrailing) {

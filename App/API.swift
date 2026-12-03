@@ -23,6 +23,9 @@ struct Session: Codable, Identifiable, Hashable {
 
     var isWorking: Bool { working ?? false }
     var lastMessageAt: Double?
+    // Set when a scheduled task started the session by itself; those get their own tab.
+    var scheduled: String?
+    var isScheduled: Bool { !(scheduled ?? "").isEmpty }
     // Time of the newest message (server 1.16.1+), else the desktop's last activity.
     var lastActive: Date? { (lastMessageAt ?? activity).map { Date(timeIntervalSince1970: $0 / 1000) } }
 }
