@@ -81,6 +81,9 @@ struct OkReply: Codable {
 
 struct Suggestion: Codable { var text: String? }
 
+// The PC's own check of what works with its Claude desktop app version.
+struct HealthReply: Codable { var desktop: String?; var problems: [String]? }
+
 // One row of the desktop's model menu (server /api/models, read from its model catalog).
 struct CatalogModel: Codable, Hashable, Identifiable {
     var id: String?

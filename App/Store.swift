@@ -76,6 +76,8 @@ final class Store: ObservableObject {
     @Published var lastLoad: Date?
     @Published var catalog: [CatalogModel] = []
     @Published var showNew = false
+    @Published var healthProblems: [String] = []   // what the PC says is not working right now (server 1.30+)
+    private var lastHealth = Date.distantPast
     @Published var pendingPairLink: String?   // a codebypass://pair link opened from the Camera app
     private var lastHostSearch = Date.distantPast
     @Published var pendingNew: [PendingNew] = []
@@ -195,6 +197,11 @@ final class Store: ObservableObject {
                 open(latest.id)
             }
             if catalog.isEmpty, let c = try? await API.shared.models() { catalog = c }
+            // Every few minutes: has a desktop update or the publisher switched anything off?
+            if Date().timeIntervalSince(lastHealth) > 300 {
+                lastHealth = Date()
+                if let h = try? await API.shared.get("/api/health", as: HealthReply.self) { healthProblems = h.problems ?? [] }
+            }
             listError = nil
             lastLoad = Date()
         } catch APIError.signedOut {

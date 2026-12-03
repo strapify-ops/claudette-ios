@@ -67,6 +67,9 @@ struct SessionListView: View {
             if let e = store.listError {
                 Text(e).font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card)
             }
+            ForEach(store.healthProblems, id: \.self) { p in
+                Label(p, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card)
+            }
             if let n = store.pushNote {
                 Text(n).font(.footnote).foregroundStyle(.secondary).listRowBackground(Theme.card)
             }
