@@ -12,6 +12,11 @@ struct SetupView: View {
             Form {
                 Section { PairView().padding(.vertical, 6) }
                 Section {
+                    Button { store.startDemo() } label: { Label("Try the demo", systemImage: "play.circle") }
+                } footer: {
+                    Text("See how it works with sample sessions. No PC needed and nothing is sent anywhere.")
+                }
+                Section {
                     DisclosureGroup("Advanced: address and token") {
                     TextField("http://100.x.x.x:8787", text: $server)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -118,7 +123,11 @@ struct SessionListView: View {
                         Text(Transport.shared.route == .relay ? "Connected through the relay (encrypted end to end)" : "Connected directly to your PC")
                     }
                     Button { Task { await store.checkPopups(say: true) } } label: { Label("Popups on my PC", systemImage: "macwindow.badge.plus") }
-                    Button(Pairing.isPaired ? "Unpair this phone" : "Sign out", role: .destructive) { store.signOut() }
+                    if Demo.on {
+                        Button("Leave the demo") { store.leaveDemo() }
+                    } else {
+                        Button(Pairing.isPaired ? "Unpair this phone" : "Sign out", role: .destructive) { store.signOut() }
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }

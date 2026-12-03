@@ -144,6 +144,7 @@ enum Pairing {
         Keychain.set("certPin", r.pin)
         Keychain.set("hosts", r.hosts.joined(separator: ","))
         Keychain.set("pcName", r.pc)
+        Demo.on = false
         saveReach(r.reply)
         PinningDelegate.shared.reload()
         Transport.shared.route = .direct

@@ -181,7 +181,7 @@ final class Store: ObservableObject {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
-        askForPush()
+        if !Demo.on { askForPush() }
     }
 
     func background() { poll?.cancel() }
@@ -189,7 +189,7 @@ final class Store: ObservableObject {
     func loadList() async {
         do {
             sessions = try await API.shared.sessions()
-            SpotlightIndex.update(sessions)
+            if !Demo.on { SpotlightIndex.update(sessions) }
             if openLatestWhenLoaded, let latest = sessions.filter({ !$0.archived }).max(by: { ($0.lastMessageAt ?? $0.activity ?? 0) < ($1.lastMessageAt ?? $1.activity ?? 0) }) {
                 openLatestWhenLoaded = false
                 open(latest.id)
@@ -222,6 +222,24 @@ final class Store: ObservableObject {
         Keychain.set("token", token.trimmingCharacters(in: .whitespacesAndNewlines))
         configured = API.shared.isConfigured
         foreground()
+    }
+
+    // Sample sessions with no PC: every screen works, nothing leaves the phone.
+    func startDemo() {
+        Demo.on = true
+        pushNote = "Demo: these are sample sessions and nothing is sent anywhere. Leave the demo from the menu at the top."
+        configured = true
+        foreground()
+    }
+
+    func leaveDemo() {
+        Demo.on = false
+        poll?.cancel()
+        pushNote = nil
+        sessions = []
+        path = []
+        configured = API.shared.isConfigured
+        if configured { foreground() }
     }
 
     func paired() {

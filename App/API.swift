@@ -139,7 +139,7 @@ final class API {
 
     var baseURL: URL? { Keychain.get("server").flatMap { URL(string: $0) } }
     var token: String? { Keychain.get("token") }
-    var isConfigured: Bool { baseURL != nil && (!(token ?? "").isEmpty || Pairing.isPaired) }
+    var isConfigured: Bool { Demo.on || (baseURL != nil && (!(token ?? "").isEmpty || Pairing.isPaired)) }
 
     let session: URLSession = {
         let c = URLSessionConfiguration.default
@@ -152,10 +152,12 @@ final class API {
     }()
 
     func request(_ path: String, method: String = "GET") throws -> URLRequest {
-        guard let base = baseURL else { throw APIError.signedOut }
+        // Demo mode never touches the network: the address is a placeholder Demo answers itself.
+        guard let base = Demo.on ? URL(string: "https://demo.invalid") : baseURL else { throw APIError.signedOut }
         guard let url = URL(string: path, relativeTo: base) else { throw APIError.server("Bad path") }
         var r = URLRequest(url: url)
         r.httpMethod = method
+        if Demo.on { return r }
         // A paired phone signs each request with its own key.
         if let id = Keychain.get("deviceId"), let secret = Keychain.get("deviceSecret"), !secret.isEmpty {
             r.setValue("CodeBypass \(id).\(secret)", forHTTPHeaderField: "Authorization")
@@ -193,6 +195,7 @@ final class API {
     // One request to the PC: straight to it when it answers on the local network (or Tailscale),
     // otherwise sealed end to end and passed through the relay.
     func send(_ req: URLRequest) async throws -> (Data, Int) {
+        if Demo.on { return Demo.shared.respond(req) }
         let t = Transport.shared
         if t.route == .relay {
             // Once a minute, see whether the PC is reachable directly again.
@@ -259,7 +262,10 @@ final class API {
         req.setValue(file.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file", forHTTPHeaderField: "X-Filename")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let d: Data
-        if Transport.shared.route == .relay {
+        if Demo.on {
+            progress(Int64(file.data.count), Int64(file.data.count))
+            d = Demo.shared.respond(req).0
+        } else if Transport.shared.route == .relay {
             // Away from home: the file goes up in sealed pieces through the relay.
             let (body, status) = try await Relay.upload(name: file.name, data: file.data, progress: progress)
             try check(body, status)
