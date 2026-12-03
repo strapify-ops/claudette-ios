@@ -64,6 +64,10 @@ struct WrapAction: Codable, Hashable { var label: String; var action: String? }
 struct QueueItem: Codable, Hashable {
     var text: String?
     var ts: String?
+    // Server 1.31+: pictures of a message sent from the phone, and where the message was typed.
+    // The desktop app records no text for a waiting message, so one typed on the PC has none.
+    var imgs: [String]?
+    var source: String?
 }
 
 struct Detail: Codable {

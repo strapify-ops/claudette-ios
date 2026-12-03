@@ -72,10 +72,13 @@ struct SessionView: View {
                             }
                             BlockView(block: b, sessionID: id)
                         }
-                        ForEach(store.outgoing[id] ?? []) { o in OutgoingView(o: o, sessionID: id) }
-                        if let q = d.queue, !q.isEmpty {
-                            Label("\(q.count) message\(q.count == 1 ? "" : "s") waiting in the desktop's queue for Claude", systemImage: "hourglass")
-                                .font(.footnote).foregroundStyle(.yellow)
+                        // A message the desktop is holding shows once, as a "Queued" bubble, not also as "Sent".
+                        let queuedTexts = Set((d.queue ?? []).compactMap { $0.text }.map(normalise))
+                        ForEach((store.outgoing[id] ?? []).filter { o in
+                            !(o.state == .sent && (queuedTexts.contains(normalise(cleanAttachmentLines(o.sentText ?? o.text, hasImages: true))) || queuedTexts.contains(normalise(o.text))))
+                        }) { o in OutgoingView(o: o, sessionID: id) }
+                        ForEach(Array((d.queue ?? []).enumerated()), id: \.offset) { _, q in
+                            QueuedBubble(item: q, sessionID: id)
                         }
                         if let p = d.session.pending {
                             PendingNote(action: p, error: d.session.pendingError)
@@ -274,6 +277,33 @@ struct BlockView: View {
                 }
             }
         }
+    }
+}
+
+// A message waiting in the desktop's queue while Claude is busy: what it says, dimmed.
+struct QueuedBubble: View {
+    let item: QueueItem
+    let sessionID: String
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            ImageStrip(keys: item.imgs ?? [], sessionID: sessionID)
+            if let t = item.text, !t.isEmpty {
+                Text(t).padding(10).background(Theme.userBubble.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+            } else if (item.imgs ?? []).isEmpty {
+                Text("A message typed on the PC. The desktop app doesn't record what a waiting message says, so it shows here once Claude reads it.")
+                    .font(.footnote).italic()
+                    .padding(10).background(Theme.userBubble.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
+            }
+            HStack(spacing: 4) {
+                Image(systemName: "hourglass")
+                Text("Queued, waiting for Claude")
+                if let d = MsgTime.parse(item.ts) { Text("· \(MsgTime.time(d))") }
+            }.font(.caption).foregroundStyle(.yellow)
+        }
+        .opacity(0.8)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 40)
     }
 }
 
