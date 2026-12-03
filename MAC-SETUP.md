@@ -8,7 +8,8 @@ No secret is in this repo: the certificate, profile and API key are copied from 
 
 1. Install **Xcode** from the Mac App Store. Open it once, accept the licence and let it install the
    iOS platform. Use the newest Xcode: the iPhone Duo only gets a native layout from the newest SDK.
-2. In Terminal: `xcode-select --install` (skip if it says it is already installed).
+2. In Terminal: `xcode-select --install` (skip if it says it is already installed), then accept
+   Xcode's licence for command-line builds: `sudo xcodebuild -license accept`
 3. Install Homebrew from https://brew.sh, then: `brew install xcodegen gh`
 4. Sign in to GitHub: `gh auth login` (account strapify-ops), then
    `gh repo clone strapify-ops/claudette-ios ~/claudette-ios`
@@ -26,6 +27,9 @@ Delete the copies from the USB stick or OneDrive afterwards.
 
 ## 3. Install them on the Mac
 
+0. Install Apple's intermediate certificate first: download **Worldwide Developer Relations - G3**
+   (`AppleWWDRCAG3.cer`) from https://www.apple.com/certificateauthority/ and double-click it.
+   Without it the distribution certificate does not count as valid and signing fails.
 1. Double-click `dist.p12`, choose the **login** keychain, and enter the password from `p12.pass`.
    Check: Keychain Access, My Certificates, shows "Apple Distribution: Strapify Australia pty ltd"
    with a private key under it.
@@ -48,7 +52,8 @@ cd ~/claudette-ios && git pull && scripts/testflight-local.sh
 ```
 
 The first run may ask to let `codesign` use the key: choose **Always Allow**.
-Build numbers start at 100 locally (GitHub reached 25) and count up by themselves.
+Build numbers start at 100 locally (GitHub reached 25) and count up by themselves
+(build 100 = 1.17.0 and 101 = 1.18.0, both on 4 Dec 2026).
 The build appears in TestFlight for the "Owner" group after Apple processes it.
 
 ## 5. Running it on the phone or simulator from Xcode (optional, for debugging)
@@ -64,7 +69,9 @@ project. Once that works, the GitHub workflows `build.yml` and `testflight.yml` 
 
 ## If something fails
 
-- "No signing certificate Apple Distribution found": step 3.1 did not land in the login keychain.
+- "No signing certificate Apple Distribution found": step 3.1 did not land in the login keychain,
+  or the WWDR G3 certificate from step 3.0 is missing (`security find-identity -v -p codesigning`
+  should list the Apple Distribution identity as valid).
 - "No profiles for au.com.strapify.claudette": step 3.2; the file must be in that exact folder.
 - "Authentication credentials are missing or invalid": the `.p8` file name or the ids in step 3.4.
 - "bundle version must be higher": run `scripts/testflight-local.sh <a higher number>`.
