@@ -1,12 +1,8 @@
 name: interop
 # The phone's encryption (App/E2E.swift) against the PC's (Interop/e2e.js), on Linux (cheap minutes).
 on:
+  # By hand only (3 Dec 2026: nothing runs on GitHub by itself any more).
   workflow_dispatch:
-  push:
-    paths:
-      - 'App/E2E.swift'
-      - 'Interop/**'
-      - '.github/workflows/interop.yml'
 
 jobs:
   interop:
