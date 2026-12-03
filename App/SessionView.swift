@@ -49,6 +49,7 @@ struct SessionView: View {
     @State private var suggestKey = ""
     @State private var lastSig = ""
     @FocusState private var focused: Bool
+    @State private var viewing: ViewedAttachment?   // the picture open full screen, if any
     @Environment(\.scenePhase) private var scenePhase
     // Bumped when the app comes back to the front: rebuilding the list fixes iOS leaving it
     // pushed up with an empty grey area until the owner scrolled (29 Nov).
@@ -124,6 +125,10 @@ struct SessionView: View {
                 listID += 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { proxy.scrollTo("end", anchor: .bottom) }
             }
+        }
+        .environment(\.openImage, { viewing = ViewedAttachment(id: UUID(), image: $0) })
+        .fullScreenCover(item: $viewing) { v in
+            ZoomImage(image: v.image) { viewing = nil }
         }
         .navigationTitle(session?.title ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
@@ -519,6 +524,9 @@ struct RemoteImage: View {
     let key: String
     @State private var image: UIImage?
     @State private var full = false
+    // Set by the session screen: the viewer is shown from there, above the message list, so a
+    // refresh that rebuilds this row while Claude is writing cannot close it.
+    @Environment(\.openImage) private var openImage
 
     var body: some View {
         Group {
@@ -526,7 +534,7 @@ struct RemoteImage: View {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: 320, maxHeight: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .onTapGesture { full = true }
+                    .onTapGesture { if let openImage { openImage(image) } else { full = true } }
             } else {
                 RoundedRectangle(cornerRadius: 10).fill(Theme.card).frame(width: 160, height: 100)
                     .overlay(ProgressView())
@@ -701,5 +709,16 @@ struct NeedsYouCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.yellow, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+// Lets a picture deep inside the message list ask the session screen to show it full screen.
+private struct OpenImageKey: EnvironmentKey {
+    static let defaultValue: ((UIImage) -> Void)? = nil
+}
+extension EnvironmentValues {
+    var openImage: ((UIImage) -> Void)? {
+        get { self[OpenImageKey.self] }
+        set { self[OpenImageKey.self] = newValue }
     }
 }
