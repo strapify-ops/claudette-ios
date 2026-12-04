@@ -6,7 +6,7 @@ struct MarkdownView: View {
     let text: String
 
     enum Part: Hashable {
-        case para(String), heading(String, Int), bullet(String, String), quote(String), code(String), table([[String]]), rule
+        case para(String), heading(String, Int), bullet(String, String, Int), quote(String), code(String), table([[String]]), rule
     }
 
     var body: some View {
@@ -22,11 +22,11 @@ struct MarkdownView: View {
         case .para(let s): Text(Self.inline(s))
         case .heading(let s, let level):
             Text(Self.inline(s)).font(level <= 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
-        case .bullet(let mark, let s):
+        case .bullet(let mark, let s, let depth):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(mark).foregroundStyle(.secondary)
                 Text(Self.inline(s))
-            }.padding(.leading, 4)
+            }.padding(.leading, 4 + CGFloat(depth) * 18)
         case .quote(let s):
             Text(Self.inline(s)).foregroundStyle(.secondary).padding(.leading, 10)
                 .overlay(alignment: .leading) { Rectangle().fill(.secondary).frame(width: 3) }
@@ -62,6 +62,16 @@ struct MarkdownView: View {
         var out: [Part] = []
         var para: [String] = []
         var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")[...]
+        var stack: [Int] = []  // indents of the open list levels
+        func depth(_ raw: String) -> Int {
+            let i = Self.indent(raw)
+            while let last = stack.last, last > i { stack.removeLast() }
+            if stack.last != i {
+                if let last = stack.last, i - last < 2 { return stack.count - 1 }
+                stack.append(i)
+            }
+            return min(stack.count - 1, 4)
+        }
         func flush() { if !para.isEmpty { out.append(.para(para.joined(separator: "\n"))); para = [] } }
 
         while let raw = lines.first {
@@ -79,7 +89,7 @@ struct MarkdownView: View {
             } else if line.isEmpty {
                 flush()
             } else if line.hasPrefix("|") {
-                flush()
+                flush(); stack = []
                 var rows: [[String]] = [cells(line)]
                 while let l = lines.first, l.trimmingCharacters(in: .whitespaces).hasPrefix("|") {
                     lines = lines.dropFirst()
@@ -89,27 +99,33 @@ struct MarkdownView: View {
                 }
                 out.append(.table(rows))
             } else if let h = line.firstIndex(where: { $0 != "#" }), line.hasPrefix("#"), line[h] == " " {
-                flush()
+                flush(); stack = []
                 out.append(.heading(String(line[h...]).trimmingCharacters(in: .whitespaces), line.distance(from: line.startIndex, to: h)))
             } else if line == "---" || line == "***" {
                 flush(); out.append(.rule)
             } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
                 flush()
-                let indent = raw.prefix { $0 == " " }.count
-                out.append(.bullet(indent >= 2 ? "◦" : "•", String(line.dropFirst(2))))
+                let depth = depth(raw)
+                out.append(.bullet(depth.isMultiple(of: 2) ? "•" : "◦", String(line.dropFirst(2)), depth))
             } else if let dot = line.firstIndex(of: "."), line[..<dot].allSatisfy(\.isNumber), !line[..<dot].isEmpty,
                       line.index(after: dot) < line.endIndex, line[line.index(after: dot)] == " " {
                 flush()
-                out.append(.bullet(String(line[...dot]), String(line[line.index(dot, offsetBy: 2)...])))
+                out.append(.bullet(String(line[...dot]), String(line[line.index(dot, offsetBy: 2)...]), depth(raw)))
             } else if line.hasPrefix(">") {
                 flush()
                 out.append(.quote(String(line.dropFirst()).trimmingCharacters(in: .whitespaces)))
             } else {
+                if Self.indent(raw) == 0 { stack = [] }
                 para.append(raw)
             }
         }
         flush()
         return out
+    }
+
+    // Leading whitespace in columns (tab = 4).
+    private static func indent(_ raw: String) -> Int {
+        raw.prefix { $0 == " " || $0 == "	" }.reduce(0) { $0 + ($1 == "	" ? 4 : 1) }
     }
 
     private static func cells(_ line: String) -> [String] {
