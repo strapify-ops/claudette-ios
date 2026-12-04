@@ -66,12 +66,18 @@ struct UsageButton: View {
     @State private var reply: UsageReply?
     @State private var show = false
 
-    private var top: UsageLimit? { reply?.limits?.max { $0.pct < $1.pct } }
+    // Outer ring: the overall limits (session or weekly, all models). Inner ring: a per-model weekly limit (e.g. Fable).
+    private static func isOverall(_ l: UsageLimit) -> Bool { l.id == "seven_day" || l.id.hasPrefix("five_hour") }
+    private var top: UsageLimit? { reply?.limits?.filter(Self.isOverall).max { $0.pct < $1.pct } ?? reply?.limits?.first }
+    private var inner: UsageLimit? { reply?.limits?.filter { !Self.isOverall($0) }.max { $0.pct < $1.pct } }
 
     var body: some View {
         Button { show = true } label: {
             HStack(spacing: 5) {
-                UsageRing(pct: top?.pct ?? 0, pace: top?.elapsed, size: 20, line: 3)
+                ZStack {
+                    UsageRing(pct: top?.pct ?? 0, pace: top?.elapsed, size: 22, line: 3)
+                    if let i = inner { UsageRing(pct: i.pct, size: 12, line: 2.5) }
+                }
                 if let t = top { Text("\(Int(t.pct.rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
             }
         }
