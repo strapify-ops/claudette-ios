@@ -125,7 +125,7 @@ struct MarkdownView: View {
 
     // Leading whitespace in columns (tab = 4).
     private static func indent(_ raw: String) -> Int {
-        raw.prefix { $0 == " " || $0 == "	" }.reduce(0) { $0 + ($1 == "	" ? 4 : 1) }
+        raw.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
     }
 
     private static func cells(_ line: String) -> [String] {
