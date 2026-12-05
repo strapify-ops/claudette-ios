@@ -128,18 +128,22 @@ struct SessionListView: View {
             ForEach(tree, id: \.s.id) { item in
                 let s = item.s
                 NavigationLink(value: s.id) {
-                    HStack(spacing: 6) {
-                        if item.childCount > 0 {
-                            Button { toggle(s.id) } label: {
-                                Image(systemName: collapsed.contains(s.id) ? "chevron.right" : "chevron.down")
-                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                    .frame(width: 22, height: 22).contentShape(Rectangle())
-                            }.buttonStyle(.borderless)
-                        }
+                    HStack(spacing: 2) {
+                        // Fixed gutter on every row: the group arrow sits in it, so parent titles line up with the rest.
+                        Group {
+                            if item.childCount > 0 {
+                                Button { toggle(s.id) } label: {
+                                    Image(systemName: collapsed.contains(s.id) ? "chevron.right" : "chevron.down")
+                                        .font(.caption.weight(.semibold)).foregroundStyle(Color(white: 0.55))
+                                        .frame(width: 20, height: 22).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            } else { Color.clear }
+                        }.frame(width: 20)
                         SessionRow(s: s, childCount: collapsed.contains(s.id) ? item.childCount : 0)
                     }
                     .padding(.leading, CGFloat(item.depth) * 22)
                 }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 2, bottom: 8, trailing: 16))
                     .listRowBackground(Theme.card)
                     .swipeActions {
                         Button(s.archived ? "Restore" : "Archive") {
@@ -208,7 +212,7 @@ struct SessionRow: View {
                 .frame(width: 8, height: 8).padding(.top, 6)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    if s.kind != nil { Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(.secondary) }
+                    if s.kind != nil { Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(Color(white: 0.45)) }
                     Text(s.title).font(.body.weight(.medium)).lineLimit(2)
                     Spacer(minLength: 6)
                     if let d = s.lastActive { Text(MsgTime.listStamp(d)).font(.caption).foregroundStyle(.tertiary) }
