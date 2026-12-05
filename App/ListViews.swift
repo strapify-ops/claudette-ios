@@ -136,7 +136,7 @@ struct SessionListView: View {
                                     Image(systemName: collapsed.contains(s.id) ? "chevron.right" : "chevron.down")
                                         .font(.caption.weight(.semibold)).foregroundStyle(Color(white: 0.55))
                                         .frame(width: 20, height: 22).contentShape(Rectangle())
-                                }.buttonStyle(.plain)
+                                }.buttonStyle(.borderless).tint(Color(white: 0.55))
                             } else { Color.clear }
                         }.frame(width: 20)
                         SessionRow(s: s, childCount: collapsed.contains(s.id) ? item.childCount : 0)
