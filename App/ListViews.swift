@@ -63,6 +63,44 @@ struct SessionListView: View {
             .sorted { ($0.lastMessageAt ?? $0.activity ?? 0) > ($1.lastMessageAt ?? $1.activity ?? 0) }
     }
 
+    // Collapsed group parents, kept across launches (comma-separated ids).
+    @AppStorage("collapsedGroups") private var collapsedRaw = ""
+    private var collapsed: Set<String> { Set(collapsedRaw.split(separator: ",").map(String.init)) }
+    private func toggle(_ id: String) {
+        var c = collapsed
+        if c.contains(id) { c.remove(id) } else { c.insert(id) }
+        collapsedRaw = c.sorted().joined(separator: ",")
+    }
+
+    // Sessions grouped under the session that started or forked them (like the desktop sidebar).
+    // A child whose parent is not in this tab shows at the top level. Search shows a flat list.
+    private var tree: [(s: Session, depth: Int, childCount: Int)] {
+        let list = rows
+        if !query.isEmpty { return list.map { (s: $0, depth: 0, childCount: 0) } }
+        let ids = Set(list.map(\.id))
+        var kids: [String: [Session]] = [:]
+        var roots: [Session] = []
+        for s in list {
+            if let p = s.parent, p != s.id, ids.contains(p) { kids[p, default: []].append(s) } else { roots.append(s) }
+        }
+        func latest(_ s: Session, _ seen: Set<String>) -> Double {
+            (kids[s.id] ?? []).filter { !seen.contains($0.id) }
+                .map { latest($0, seen.union([s.id])) }
+                .reduce(s.lastMessageAt ?? s.activity ?? 0, max)
+        }
+        func count(_ id: String, _ seen: Set<String>) -> Int {
+            (kids[id] ?? []).filter { !seen.contains($0.id) }.reduce(0) { $0 + 1 + count($1.id, seen.union([id])) }
+        }
+        var out: [(s: Session, depth: Int, childCount: Int)] = []
+        func walk(_ s: Session, _ d: Int, _ seen: Set<String>) {
+            out.append((s: s, depth: d, childCount: count(s.id, [])))
+            if collapsed.contains(s.id) { return }
+            for k in (kids[s.id] ?? []) where !seen.contains(k.id) { walk(k, d + 1, seen.union([s.id])) }
+        }
+        for r in roots.sorted(by: { latest($0, []) > latest($1, []) }) { walk(r, 0, []) }
+        return out
+    }
+
     var body: some View {
         List {
             if let e = store.listError {
@@ -87,8 +125,21 @@ struct SessionListView: View {
                         .swipeActions { Button("Dismiss", role: .destructive) { store.dismissNew(p.id) } }
                 }
             }
-            ForEach(rows) { s in
-                NavigationLink(value: s.id) { SessionRow(s: s) }
+            ForEach(tree, id: \.s.id) { item in
+                let s = item.s
+                NavigationLink(value: s.id) {
+                    HStack(spacing: 6) {
+                        if item.childCount > 0 {
+                            Button { toggle(s.id) } label: {
+                                Image(systemName: collapsed.contains(s.id) ? "chevron.right" : "chevron.down")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                    .frame(width: 22, height: 22).contentShape(Rectangle())
+                            }.buttonStyle(.borderless)
+                        }
+                        SessionRow(s: s, childCount: collapsed.contains(s.id) ? item.childCount : 0)
+                    }
+                    .padding(.leading, CGFloat(item.depth) * 22)
+                }
                     .listRowBackground(Theme.card)
                     .swipeActions {
                         Button(s.archived ? "Restore" : "Archive") {
@@ -141,6 +192,7 @@ struct SessionListView: View {
 
 struct SessionRow: View {
     let s: Session
+    var childCount = 0
 
     private var status: (String, Color)? {
         if let p = s.pending { return (s.pendingError.map { "Archive failed: \($0)" } ?? (p == "archive" ? "Archiving…" : "Restoring…"), s.pendingError == nil ? .secondary : .red) }
@@ -168,6 +220,7 @@ struct SessionRow: View {
                 }
                 HStack(spacing: 6) {
                     if let p = s.project, !p.isEmpty { Text(p) }
+                    if childCount > 0 { Text("+\(childCount) more") }
                 }.font(.caption2).foregroundStyle(.tertiary)
             }
         }
