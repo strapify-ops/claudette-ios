@@ -327,8 +327,12 @@ func withPaths(_ text: String, _ paths: [String]) -> String {
     return "\(lead)\n\nAttached from my phone:\n" + paths.map { "- " + $0 }.joined(separator: "\n")
 }
 
+// Curly and straight quotes count as the same, so a relay that changes one never makes a message show twice.
 func normalise(_ s: String) -> String {
-    s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    let folded = s.replacingOccurrences(of: "\u{00E2}\u{20AC}\u{2122}", with: "'")
+        .replacingOccurrences(of: "\u{2018}", with: "'").replacingOccurrences(of: "\u{2019}", with: "'")
+        .replacingOccurrences(of: "\u{201C}", with: "\"").replacingOccurrences(of: "\u{201D}", with: "\"")
+    return folded.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
 
 // Older phone messages carry "Attached from my phone:" and a list of upload paths. When the

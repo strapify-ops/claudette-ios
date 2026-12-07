@@ -75,7 +75,12 @@ struct SessionView: View {
                         }
                         // A message the desktop is holding shows once, as a "Queued" bubble, not also as "Sent".
                         let queuedTexts = Set((d.queue ?? []).compactMap { $0.text }.map(normalise))
+                        // ...and a sent message already in the transcript shows once too (checked here, not only on the next poll).
+                        let shownUser = d.messages.suffix(60).filter { $0.r == "user" }.map { normalise($0.t ?? "") }
                         ForEach((store.outgoing[id] ?? []).filter { o in
+                            let mine = normalise(o.text), full = normalise(cleanAttachmentLines(o.sentText ?? o.text, hasImages: true))
+                            return !(o.state == .sent && shownUser.contains { $0 == mine || $0 == full || (!mine.isEmpty && $0.hasPrefix(mine)) })
+                        }.filter { o in
                             !(o.state == .sent && (queuedTexts.contains(normalise(cleanAttachmentLines(o.sentText ?? o.text, hasImages: true))) || queuedTexts.contains(normalise(o.text))))
                         }) { o in OutgoingView(o: o, sessionID: id) }
                         ForEach(Array((d.queue ?? []).enumerated()), id: \.offset) { _, q in
