@@ -251,17 +251,21 @@ struct BlockView: View {
         case .steps(_, let run, let live):
             let tools = run.filter { $0.r == "tool" }
             let errs = run.filter { $0.r == "err" }.count
+            // An error Claude is still working on, or followed by more steps, is part of the work: grey, not red.
+            // Red only when the steps ended on that error.
+            let lastErr = run.lastIndex { $0.r == "err" }
+            let stuck = !live && lastErr != nil && !run[(lastErr! + 1)...].contains { $0.r == "tool" }
             let shots = run.filter { $0.r == "shot" }.flatMap { $0.imgs ?? [] }
             VStack(alignment: .leading, spacing: 6) {
                 if !tools.isEmpty || errs > 0 {
                     DisclosureGroup(isExpanded: $open) {
                         VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(run.enumerated()), id: \.offset) { _, x in
+                            ForEach(Array(run.enumerated()), id: \.offset) { i, x in
                                 if x.r == "tool" {
                                     (Text(x.short ?? x.name ?? "tool").bold() + Text((x.detail ?? "").isEmpty ? "" : " · \(x.detail!)"))
                                         .font(.caption).foregroundStyle(.secondary)
                                 } else if x.r == "err" {
-                                    Text(x.t ?? "").font(.caption.monospaced()).foregroundStyle(.red)
+                                    Text(x.t ?? "").font(.caption.monospaced()).foregroundStyle(stuck && i == lastErr ? Color.red : Color.secondary)
                                 } else if x.r == "shot" {
                                     // Tool-result images belong to their step, like the desktop: only seen when expanded.
                                     ImageStrip(keys: x.imgs ?? [], sessionID: sessionID)
@@ -271,7 +275,7 @@ struct BlockView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Text(live ? "Working · \(tools.last?.short ?? tools.last?.name ?? "")" : "\(tools.count) step\(tools.count == 1 ? "" : "s")")
-                            if errs > 0 { Text("· \(errs) error\(errs == 1 ? "" : "s")").foregroundStyle(.red) }
+                            if errs > 0 { Text("· \(errs) error\(errs == 1 ? "" : "s")").foregroundStyle(stuck ? Color.red : Color.secondary) }
                             if !shots.isEmpty { Image(systemName: "photo").font(.caption2) }
                         }.font(.footnote).foregroundStyle(.secondary)
                     }
