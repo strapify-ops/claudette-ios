@@ -16,6 +16,11 @@ enum Block: Identifiable {
         }
     }
 
+    // Row identity: a question card keeps its own id, so a sliding message window doesn't rebuild it.
+    var key: String {
+        if case .card(let i, let m) = self { return m.id.map { "c" + $0 } ?? "i\(i)" }
+        return "i\(id)"
+    }
     var id: Int {
         switch self { case .user(let i, _), .asst(let i, _), .steps(let i, _, _), .card(let i, _): return i }
     }
@@ -66,7 +71,7 @@ struct SessionView: View {
                             Text("Showing the last \(d.messages.count) of \(d.total)").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                         }
                         let bs = blocks(d.messages, working: d.session.isWorking)
-                        ForEach(Array(bs.enumerated()), id: \.element.id) { n, b in
+                        ForEach(Array(bs.enumerated()), id: \.element.key) { n, b in
                             if let day = MsgTime.dayChange(b.date, n > 0 ? bs[n - 1].date : nil) {
                                 Text(day).font(.caption2.weight(.medium)).foregroundStyle(.tertiary)
                                     .frame(maxWidth: .infinity).padding(.vertical, 4)

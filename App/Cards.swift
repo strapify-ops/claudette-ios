@@ -1,15 +1,40 @@
 import SwiftUI
 
+// Picks live outside the view, keyed by the question's id: the list re-keys its rows as new
+// messages arrive (the window slides), which used to wipe a tapped option before Submit (15 Dec).
+final class AskPicks: ObservableObject {
+    static let shared = AskPicks()
+    @Published var picked: [String: [Int: Set<String>]] = [:]
+    @Published var other: [String: [Int: String]] = [:]
+    @Published var page: [String: Int] = [:]
+    @Published var sent: Set<String> = []
+}
+
 // The desktop's question card (AskUserQuestion). Answerable from the phone until it has a result.
 struct AskCard: View {
     let m: Message
     let sessionID: String
-    @State private var picked: [Int: Set<String>] = [:]
-    @State private var other: [Int: String] = [:]
-    @State private var page = 0
+    @ObservedObject private var store = AskPicks.shared
     @State private var sending = false
     @State private var error: String?
-    @State private var sent = false
+
+    private var key: String { m.id ?? "\(sessionID)|\(m.ts ?? "")" }
+    private var picked: [Int: Set<String>] {
+        get { store.picked[key] ?? [:] }
+        nonmutating set { store.picked[key] = newValue }
+    }
+    private var other: [Int: String] {
+        get { store.other[key] ?? [:] }
+        nonmutating set { store.other[key] = newValue }
+    }
+    private var page: Int {
+        get { store.page[key] ?? 0 }
+        nonmutating set { store.page[key] = newValue }
+    }
+    private var sent: Bool {
+        get { store.sent.contains(key) }
+        nonmutating set { if newValue { store.sent.insert(key) } else { store.sent.remove(key) } }
+    }
 
     private var qs: [AskQuestion] { m.questions ?? [] }
 
