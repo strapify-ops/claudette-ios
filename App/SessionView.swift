@@ -276,9 +276,6 @@ struct BlockView: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 } else if x.r == "err" {
                                     Text(x.t ?? "").font(.caption.monospaced()).foregroundStyle(stuck && i == lastErr ? Color.red : Color.secondary)
-                                } else if x.r == "shot" {
-                                    // Tool-result images belong to their step, like the desktop: only seen when expanded.
-                                    ImageStrip(keys: x.imgs ?? [], sessionID: sessionID)
                                 }
                             }
                         }.padding(.top, 4)
@@ -286,14 +283,12 @@ struct BlockView: View {
                         HStack(spacing: 4) {
                             Text(live ? "Working · \(tools.last?.short ?? tools.last?.name ?? "")" : "\(tools.count) step\(tools.count == 1 ? "" : "s")")
                             if errs > 0 { Text("· \(errs) error\(errs == 1 ? "" : "s")").foregroundStyle(stuck ? Color.red : Color.secondary) }
-                            if !shots.isEmpty { Image(systemName: "photo").font(.caption2) }
                         }.font(.footnote).foregroundStyle(.secondary)
                     }
-                } else if !shots.isEmpty {
-                    DisclosureGroup(isExpanded: $open) { ImageStrip(keys: shots, sessionID: sessionID) } label: {
-                        Text("\(shots.count) tool image\(shots.count == 1 ? "" : "s")").font(.footnote).foregroundStyle(.secondary)
-                    }
                 }
+                // Images to review show straight away under the steps, like the desktop's file cards,
+                // instead of hiding inside the folded group.
+                if !shots.isEmpty { ImageStrip(keys: shots, sessionID: sessionID) }
             }
         }
     }
