@@ -1,5 +1,7 @@
 import SwiftUI
+#if !WIDGET
 import VisionKit
+#endif
 import CryptoKit
 
 // Pairing with the PC (public release plan, Phase 1).
@@ -201,7 +203,8 @@ enum Pairing {
     }
 }
 
-// MARK: - Screens
+// MARK: - Screens (the app only: the widget shares the code above)
+#if !WIDGET
 
 struct PairView: View {
     @EnvironmentObject var store: Store
@@ -331,3 +334,4 @@ struct QRScanner: UIViewControllerRepresentable {
         }
     }
 }
+#endif

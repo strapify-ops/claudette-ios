@@ -1,6 +1,8 @@
 *.xcodeproj/
 App/Info.plist
 App/Claudette.entitlements
+Widget/Info.plist
+Widget/ClaudetteWidget.entitlements
 build/
 DerivedData/
 .DS_Store

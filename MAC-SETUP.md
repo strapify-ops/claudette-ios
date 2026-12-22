@@ -21,6 +21,7 @@ No secret is in this repo: the certificate, profile and API key are copied from 
 | `picklescore-signing\dist.p12` | the Apple Distribution certificate and its private key |
 | `picklescore-signing\p12.pass` | the password for that file (text) |
 | `picklescore-signing\claudette.mobileprovision` | the "Claudette App Store" profile |
+| `picklescore-signing\claudette-widget.mobileprovision` | the "Claudette Widget App Store" profile (goes in the same folder) |
 | `Downloads\AuthKey_D4LBD4NHHU.p8` | the App Store Connect API key |
 
 Delete the copies from the USB stick or OneDrive afterwards.

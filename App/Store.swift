@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+import WidgetKit
 
 // A message sent from the phone that the transcript hasn't shown yet.
 struct Outgoing: Identifiable, Hashable {
@@ -25,19 +26,6 @@ struct PendingNew: Identifiable, Hashable {
     var failed = false
     var error: String?
     var at = Date()
-}
-
-// A popup window on the PC (firewall prompt, "are you sure" box) that can block typing into Claude.
-struct PCPopup: Codable, Identifiable, Hashable {
-    var h: Int64
-    var title: String?
-    var app: String?
-    var front: Bool?
-    var secure: Bool?
-    var text: String?
-    var controls: [Control]
-    var id: Int64 { h }
-    struct Control: Codable, Hashable { var name: String; var kind: String; var on: Bool? }
 }
 
 @MainActor
@@ -186,7 +174,11 @@ final class Store: ObservableObject {
         if !Demo.on { askForPush() }
     }
 
-    func background() { poll?.cancel() }
+    func background() {
+        poll?.cancel()
+        // Replies sent just now should leave the widget too.
+        WidgetCenter.shared.reloadAllTimelines()
+    }
 
     func loadList() async {
         do {

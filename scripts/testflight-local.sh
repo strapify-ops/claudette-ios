@@ -23,7 +23,7 @@ set -o pipefail
 xcodebuild archive -project Claudette.xcodeproj -scheme Claudette -destination 'generic/platform=iOS' \
   -archivePath "$OUT/Claudette.xcarchive" \
   DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
-  CL_PROFILE_APP="Claudette App Store" CURRENT_PROJECT_VERSION="$BUILD" \
+  CL_PROFILE_APP="Claudette App Store" CL_PROFILE_WIDGET="Claudette Widget App Store" CURRENT_PROJECT_VERSION="$BUILD" \
   | tee "$OUT/archive.log" | grep -E "error|ARCHIVE|\*\*" || true
 grep -q "ARCHIVE SUCCEEDED" "$OUT/archive.log" || { echo "Archive failed: see $OUT/archive.log"; exit 1; }
 

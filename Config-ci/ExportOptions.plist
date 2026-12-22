@@ -16,6 +16,8 @@
     <dict>
         <key>au.com.strapify.claudette</key>
         <string>Claudette App Store</string>
+        <key>au.com.strapify.claudette.widget</key>
+        <string>Claudette Widget App Store</string>
     </dict>
     <key>teamID</key>
     <string>TEAM_ID_PLACEHOLDER</string>

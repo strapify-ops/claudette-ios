@@ -1,6 +1,7 @@
 import SwiftUI
 import UserNotifications
 import CoreSpotlight
+import WidgetKit
 
 @main
 struct ClaudetteApp: App {
@@ -39,6 +40,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task { @MainActor in Store.shared.pushNote = "Push not registered: \(error.localizedDescription)" }
     }
 
+    // Every push from the PC, shown or silent, means the waiting list may have changed.
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        WidgetCenter.shared.reloadAllTimelines()
+        completionHandler(.newData)
+    }
+
     // Banner while the app is open, unless that session is already on screen.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let sid = notification.request.content.userInfo["sid"] as? String
@@ -75,7 +83,11 @@ struct RootView: View {
         .onAppear { store.foreground() }
         // The iPhone Camera app opens a scanned pairing code here.
         .onOpenURL { url in
-            guard url.scheme == "codebypass", !store.configured else { return }
+            guard url.scheme == "codebypass" else { return }
+            // The widget: one session (codebypass://s/<id>), or the list.
+            if url.host == "s" { if store.configured { store.open(url.lastPathComponent) }; return }
+            if url.host == "list" { store.path = []; return }
+            guard !store.configured else { return }
             store.pendingPairLink = url.absoluteString
         }
         // A session picked from Spotlight search.

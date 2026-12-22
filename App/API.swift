@@ -106,12 +106,39 @@ struct CatalogModel: Codable, Hashable, Identifiable {
     struct Effort: Codable, Hashable { var id: String; var name: String; var badge: String? }
 }
 
+// A popup window on the PC (firewall prompt, "are you sure" box) that can block typing into Claude.
+struct PCPopup: Codable, Identifiable, Hashable {
+    var h: Int64
+    var title: String?
+    var app: String?
+    var front: Bool?
+    var secure: Bool?
+    var text: String?
+    var controls: [Control]
+    var id: Int64 { h }
+    struct Control: Codable, Hashable { var name: String; var kind: String; var on: Bool? }
+}
+
 // MARK: - Keychain
 
 enum Keychain {
     private static let service = "au.com.strapify.claudette"
 
+#if WIDGET
+    // The widget reads the app's sign-in but never writes it: a value being replaced is missing for a
+    // moment, and the app would take that as signed out. Its own finds last as long as the widget runs.
+    private static let lock = NSLock()
+    private static var overlay: [String: String] = [:]
     static func get(_ key: String) -> String? {
+        lock.lock(); let v = overlay[key]; lock.unlock()
+        return v ?? read(key)
+    }
+    static func set(_ key: String, _ value: String?) { lock.lock(); overlay[key] = value; lock.unlock() }
+#else
+    static func get(_ key: String) -> String? { read(key) }
+#endif
+
+    private static func read(_ key: String) -> String? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: key, kSecReturnData as String: true]
         var out: AnyObject?
@@ -119,6 +146,7 @@ enum Keychain {
         return String(data: d, encoding: .utf8)
     }
 
+#if !WIDGET
     static func set(_ key: String, _ value: String?) {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: key]
@@ -130,6 +158,7 @@ enum Keychain {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
     }
+#endif
 }
 
 // MARK: - Client

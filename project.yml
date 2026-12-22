@@ -9,7 +9,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "1.20.5"
+    MARKETING_VERSION: "1.21.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
     CODE_SIGN_STYLE: Automatic
@@ -19,6 +19,8 @@ targets:
     platform: iOS
     sources:
       - App
+    dependencies:
+      - target: ClaudetteWidget
     entitlements:
       path: App/Claudette.entitlements
       properties:
@@ -56,3 +58,36 @@ targets:
           - CFBundleURLName: au.com.strapify.claudette.pair
             CFBundleURLSchemes: [codebypass]
         NSPhotoLibraryUsageDescription: Choose photos to send to a Claude session.
+  # Home and Lock Screen widget: sessions waiting for a reply. It reads the app's sign-in from the
+  # app's own Keychain group, so no App Group is needed.
+  ClaudetteWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widget
+      - App/API.swift
+      - App/Pairing.swift
+      - App/Relay.swift
+      - App/E2E.swift
+      - App/Demo.swift
+    entitlements:
+      path: Widget/ClaudetteWidget.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)au.com.strapify.claudette
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: au.com.strapify.claudette.widget
+        PRODUCT_NAME: ClaudetteWidget
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET"
+        PROVISIONING_PROFILE_SPECIFIER: $(CL_PROFILE_WIDGET)
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: CodeBypass
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
