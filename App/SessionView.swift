@@ -63,6 +63,10 @@ struct SessionView: View {
     // At the end the list keeps up with new messages; once the reader scrolls up it holds still.
     @State private var atEnd = true
     @State private var hand = ScrollHand()
+    // Opened from a search: the message found, held in view until the reader goes back to the latest.
+    @State private var jump: Store.Jump?
+    @State private var foundAt: Int?       // its number in the session
+    @State private var asking: String?     // its time, while the PC is asked for the part around it
 
     private var session: Session? { detail?.session ?? store.session(id) }
 
@@ -71,7 +75,9 @@ struct SessionView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {   // not Lazy: lazy rows guessed their heights and the bottom jump landed on blank space
                     if let d = detail {
-                        if d.total > d.messages.count {
+                        if let n = d.newer, n > 0 {
+                            Text("An earlier part of this chat").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                        } else if d.total > d.messages.count {
                             Text("Showing the last \(d.messages.count) of \(d.total)").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                         }
                         let bs = blocks(d.messages, working: d.session.isWorking)
@@ -80,8 +86,15 @@ struct SessionView: View {
                                 Text(day).font(.caption2.weight(.medium)).foregroundStyle(.tertiary)
                                     .frame(maxWidth: .infinity).padding(.vertical, 4)
                             }
+                            let hit = foundAt == b.id
                             BlockView(block: b, sessionID: id)
+                                .environment(\.markedWords, hit ? jump?.words ?? [] : [])
+                                .background { if hit { RoundedRectangle(cornerRadius: 10).fill(Theme.accent.opacity(0.13)).padding(-6) } }
                         }
+                        if let n = d.newer, n > 0 {
+                            Button("\(n) newer message\(n == 1 ? "" : "s"). Go to the latest") { latest(proxy) }
+                                .font(.footnote.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
+                        } else {
                         // A message the desktop is holding shows once, as a "Queued" bubble, not also as "Sent".
                         let queuedTexts = Set((d.queue ?? []).compactMap { $0.text }.map(normalise))
                         // ...and a sent message already in the transcript shows once too (checked here, not only on the next poll).
@@ -107,6 +120,7 @@ struct SessionView: View {
                         } else if let n = d.session.needsAction, !n.isEmpty {
                             NeedsYouCard(text: n)
                         }
+                        }
                     } else if let error {
                         Text(error).foregroundStyle(.orange)
                     } else {
@@ -124,8 +138,8 @@ struct SessionView: View {
             .background(Theme.bg)
             .overlay(alignment: .bottomTrailing) {
                 ZStack {
-                    if !atEnd {
-                        Button { toEnd(proxy) } label: {
+                    if !atEnd || (detail?.newer ?? 0) > 0 {
+                        Button { latest(proxy) } label: {
                             Image(systemName: "arrow.down").font(.system(size: 16, weight: .semibold)).frame(width: 40, height: 40)
                                 .background(Theme.userBubble, in: Circle()).overlay(Circle().stroke(.white.opacity(0.15)))
                         }
@@ -143,11 +157,13 @@ struct SessionView: View {
                     text = ""
                     files = []
                     suggestion = ""
-                    toEnd(proxy)
+                    latest(proxy)
                 }
             }
             .onChange(of: lastSig) { old, _ in
-                if old.isEmpty { proxy.scrollTo("end", anchor: .bottom) } else if atEnd { toEnd(proxy) }
+                if old.isEmpty, let at = foundAt, let b = blocks(detail?.messages ?? [], working: false).first(where: { $0.id == at }) {
+                    show(b.key, proxy)
+                } else if old.isEmpty { hand.jumping = false; proxy.scrollTo("end", anchor: .bottom) } else if atEnd { toEnd(proxy) }
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active, atEnd else { return }   // reading further up: come back to the same place
@@ -201,6 +217,7 @@ struct SessionView: View {
         .onChange(of: text) { _, t in Drafts.save(id, text: t, files: files) }
         .onChange(of: files.map(\.id)) { _, _ in Drafts.save(id, text: text, files: files) }
         .task(id: id) {
+            if let j = store.jumps.removeValue(forKey: id) { jump = j; asking = j.ts; hand.jumping = true }
             while !Task.isCancelled {
                 await load()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -211,6 +228,24 @@ struct SessionView: View {
     private func toEnd(_ proxy: ScrollViewProxy) {
         atEnd = true
         withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+    }
+
+    // Puts the message a search found near the top. Twice: the first pass can land before every row
+    // has its height. Until then nothing else may move the list.
+    private func show(_ key: String, _ proxy: ScrollViewProxy) {
+        let spot = UnitPoint(x: 0.5, y: 0.12)
+        atEnd = false
+        DispatchQueue.main.async { proxy.scrollTo(key, anchor: spot) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo(key, anchor: spot) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { hand.jumping = false }
+    }
+
+    // Back to the end. From an earlier part of the session the newest messages are fetched first.
+    private func latest(_ proxy: ScrollViewProxy) {
+        guard (detail?.newer ?? 0) > 0 else { toEnd(proxy); return }
+        asking = nil
+        atEnd = true
+        Task { await load(); toEnd(proxy) }
     }
 
     @ViewBuilder private func modelButton(_ m: CatalogModel, _ cur: CatalogModel?) -> some View {
@@ -225,7 +260,11 @@ struct SessionView: View {
 
     private func load() async {
         do {
-            var d = try await API.shared.detail(id)
+            // Reading the end of the session again: from here on it is an ordinary open session.
+            if atEnd, !hand.jumping, detail?.newer == 0 { asking = nil }
+            let asked = asking
+            var d = try await API.shared.detail(id, at: asked)
+            guard asked == asking else { return }   // went back to the latest while this was on its way
             // While reading further up, messages that drop out of the PC's last 300 stay on screen:
             // taking them off the top would move the text being read.
             if !atEnd, let old = detail?.messages, let first = d.messages.first?.n {
@@ -234,6 +273,7 @@ struct SessionView: View {
                     d.messages.insert(contentsOf: old[..<i].filter { !now.contains($0.n) }, at: 0)
                 } else { atEnd = true }   // away so long that what was being read is gone: start from the end
             }
+            if let at = d.at { foundAt = at }
             detail = d
             error = nil
             store.reconcile(id, with: d.messages)
@@ -247,7 +287,7 @@ struct SessionView: View {
     }
 
     private func loadSuggestion(_ d: Detail) async {
-        guard !d.session.isWorking, d.messages.last(where: { $0.r == "user" || $0.r == "asst" })?.r == "asst" else {
+        guard !d.session.isWorking, (d.newer ?? 0) == 0, d.messages.last(where: { $0.r == "user" || $0.r == "asst" })?.r == "asst" else {
             suggestion = ""; return
         }
         let key = "\(d.total)|\(d.messages.last?.ts ?? "")"
@@ -261,6 +301,7 @@ struct BlockView: View {
     let block: Block
     let sessionID: String
     @State private var open = false
+    @Environment(\.markedWords) private var marked
 
     var body: some View {
         switch block {
@@ -268,7 +309,7 @@ struct BlockView: View {
             VStack(alignment: .trailing, spacing: 6) {
                 ImageStrip(keys: m.imgs ?? [], pics: m.pics, sessionID: sessionID)
                 if let t = Optional(cleanAttachmentLines(m.t ?? "", hasImages: !(m.imgs ?? []).isEmpty)), !t.isEmpty {
-                    Text(t)
+                    Text(Mark.mark(AttributedString(t), marked))
                         .padding(10).background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14))
                         .messageMenu(key: "u\(m.ts ?? "")\(t.count)", text: t)
@@ -806,6 +847,7 @@ private struct EndWatcher: View {
         GeometryReader { g in
             let seen = g.bounds(of: .scrollView) ?? .zero
             Color.clear.onChange(of: Reach(top: seen.minY, box: seen.height, height: g.size.height)) { old, new in
+                if hand.jumping { return }
                 let now = Date()
                 if new.box != old.box || new.height != old.height { hand.resized = now }
                 let byHand = hand.scrolling || now.timeIntervalSince(hand.resized) > 0.5
@@ -825,6 +867,7 @@ private struct EndWatcher: View {
 // Whether a finger is moving the list, and when the list last changed size or was put back at its end.
 private final class ScrollHand {
     var scrolling = false
+    var jumping = false   // a search result is being put in view
     var resized = Date.distantPast
     var pinned = Date.distantPast
 }

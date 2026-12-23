@@ -101,6 +101,24 @@ final class Demo {
         let parts = path.split(separator: "/").map(String.init)   // api, sessions, id, action...
 
         if path == "/api/sessions" { lock.lock(); defer { lock.unlock() }; return (jsonArray(sessions), 200) }
+        let asked = req.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: true)?.queryItems } ?? []
+        func item(_ k: String) -> String { asked.first { $0.name == k }?.value ?? "" }
+        if path == "/api/search" {
+            lock.lock(); defer { lock.unlock() }
+            let words = item("q").split(separator: " ").map(String.init)
+            var hits: [[String: Any]] = [], totals = [0, 0, 0]
+            for s in sessions {
+                let id = s["id"] as? String ?? ""
+                let found = (messages[id] ?? []).filter { m in
+                    guard let t = m["t"] as? String, !words.isEmpty else { return false }
+                    return words.allSatisfy { t.localizedCaseInsensitiveContains($0) }
+                }
+                guard let m = found.last, let t = m["t"] as? String else { continue }
+                totals[s["archived"] as? Bool == true ? 2 : 0] += 1
+                hits.append(["id": id, "ts": m["ts"] ?? "", "r": m["r"] ?? "", "count": found.count, "text": String(t.replacingOccurrences(of: "*", with: "").prefix(180))])
+            }
+            return (json(["hits": hits, "totals": totals, "left": 0]), 200)
+        }
         if path == "/api/models" {
             let efforts: [[String: Any]] = [["id": "low", "name": "Low"], ["id": "medium", "name": "Medium", "badge": "Recommended"], ["id": "high", "name": "High"]]
             return (jsonArray([["id": "claude-opus-5-5", "name": "Opus 5.5", "section": "main", "efforts": efforts, "defaultEffort": "medium", "fast": true],
@@ -141,7 +159,10 @@ final class Demo {
             lock.unlock()
             switch action {
             case "":
-                return (json(["session": s, "total": msgs.count, "messages": msgs, "queue": [Any]()]), 200)
+                var out: [String: Any] = ["session": s, "total": msgs.count, "messages": msgs, "queue": [Any]()]
+                let at = item("at")
+                if !at.isEmpty, let i = msgs.firstIndex(where: { $0["ts"] as? String == at }) { out["at"] = i }
+                return (json(out), 200)
             case "suggest":
                 return (json(["text": id == "local_demo-3" ? "Email it each Monday at 8am." : id == "local_demo-1" ? "Push it and open a pull request." : ""]), 200)
             case "img", "file":

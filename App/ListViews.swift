@@ -54,6 +54,69 @@ struct SessionListView: View {
     @EnvironmentObject var store: Store
     @State private var tab = 0
     @State private var query = ""
+    @State private var found: SearchReply?      // sessions whose messages hold the words
+    @State private var searching = false
+    @State private var searchError: String?
+
+    private var words: [String] { Mark.words(query) }
+    private var canSearch: Bool { words.contains { $0.count > 1 } }
+    private var hits: [(hit: SearchHit, s: Session)] {
+        guard canSearch else { return [] }
+        return (found?.hits ?? []).compactMap { h in store.session(h.id).map { (hit: h, s: $0) } }
+            .filter { tab == 2 ? $0.s.archived : (!$0.s.archived && $0.s.isScheduled == (tab == 1)) }
+    }
+
+    // Asks the PC once typing pauses, and again while it is still reading older chats.
+    private func search() async {
+        guard canSearch else { found = nil; searching = false; searchError = nil; return }
+        searching = true
+        do {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            while true {
+                let r = try await API.shared.search(query)
+                try Task.checkCancellation()
+                found = r; searchError = nil; searching = false
+                guard (r.left ?? 0) > 0 else { return }
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        } catch {
+            if Task.isCancelled { return }   // more was typed: the next search has taken over
+            found = nil; searching = false
+            searchError = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder private var messageResults: some View {
+        Section {
+            ForEach(hits, id: \.hit.id) { x in
+                Button { store.open(x.hit, words: words) } label: { SearchHitRow(hit: x.hit, session: x.s, words: words) }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Theme.card)
+            }
+            if let e = searchError {
+                Text("Couldn't search messages: \(e)").font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card)
+            } else if searching && hits.isEmpty {
+                HStack(spacing: 8) { ProgressView(); Text("Searching messages…").foregroundStyle(.secondary) }.font(.footnote).listRowBackground(Theme.card)
+            } else if hits.isEmpty {
+                Text("No messages match").font(.footnote).foregroundStyle(.secondary).listRowBackground(Theme.card)
+            }
+            if let t = found?.totals, t.count == 3 {
+                if t[tab] > hits.count, !hits.isEmpty {
+                    Text("The newest \(hits.count) of \(t[tab]) chats. Add a word to narrow it down.").font(.footnote).foregroundStyle(.secondary).listRowBackground(Theme.card)
+                }
+                let others = [0, 1, 2].filter { $0 != tab && t[$0] > 0 }
+                if !others.isEmpty {
+                    HStack(spacing: 20) {
+                        ForEach(others, id: \.self) { i in
+                            Button("\(t[i]) in \(["Active", "Scheduled", "Archived"][i])") { tab = i }.buttonStyle(.borderless)
+                        }
+                    }.font(.footnote.weight(.medium)).listRowBackground(Theme.card)
+                }
+            }
+        } header: { Text("Messages") } footer: {
+            if let n = found?.left, n > 1 { Text("Your PC is still reading older chats, \(n) to go.") }
+        }
+    }
 
     private var rows: [Session] {
         store.sessions
@@ -151,25 +214,30 @@ struct SessionListView: View {
                         }.tint(s.archived ? .blue : .gray)
                     }
             }
-            if rows.isEmpty && store.lastLoad != nil {
+            if rows.isEmpty && store.lastLoad != nil && !canSearch {
                 Text(query.isEmpty ? "No sessions" : "Nothing matches").foregroundStyle(.secondary).listRowBackground(Color.clear)
             }
+            if canSearch { messageResults }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.bg)
-        .searchable(text: $query, prompt: "Search sessions")
+        .searchable(text: $query, prompt: "Search titles and messages")
+        .autocorrectionDisabled()
+        .task(id: query) { await search() }
         .refreshable { await store.loadList(); await store.checkPopups() }
         .safeAreaInset(edge: .top) {
             Picker("", selection: $tab) { Text("Active").tag(0); Text("Scheduled").tag(1); Text("Archived").tag(2) }
                 .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6).background(Theme.bg)
         }
         .overlay(alignment: .bottomTrailing) {
-            Button { store.showNew = true } label: {
-                Label("New", systemImage: "plus").font(.headline)
-                    .padding(.horizontal, 18).padding(.vertical, 12)
-                    .background(Theme.accent, in: Capsule()).foregroundStyle(.white)
+            if query.isEmpty {   // it would cover the search results
+                Button { store.showNew = true } label: {
+                    Label("New", systemImage: "plus").font(.headline)
+                        .padding(.horizontal, 18).padding(.vertical, 12)
+                        .background(Theme.accent, in: Capsule()).foregroundStyle(.white)
+                }
+                .padding(20)
             }
-            .padding(20)
         }
         .navigationTitle("CodeBypass")
         .toolbar {

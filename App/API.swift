@@ -87,6 +87,10 @@ struct Detail: Codable {
     var total: Int
     var messages: [Message]
     var queue: [QueueItem]?
+    // Server 1.39+, when a search result was asked for: the number of its message, and how many
+    // messages come after the part that was sent.
+    var at: Int?
+    var newer: Int?
 }
 
 struct OkReply: Codable {
@@ -301,7 +305,11 @@ final class API {
     }
 
     func sessions() async throws -> [Session] { try await get("/api/sessions", as: [Session].self) }
-    func detail(_ id: String) async throws -> Detail { try await get("/api/sessions/\(id)?limit=300", as: Detail.self) }
+    // at: the time of a message to show, wherever it is in the session.
+    func detail(_ id: String, at: String? = nil) async throws -> Detail {
+        try await get("/api/sessions/\(id)?limit=300" + (at.map { "&at=\(Self.escaped($0))" } ?? ""), as: Detail.self)
+    }
+    static func escaped(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
     func suggest(_ id: String) async throws -> String { try await get("/api/sessions/\(id)/suggest", as: Suggestion.self).text ?? "" }
     // Long timeout: a reply to an archived session waits on the PC while it is restored.
     func type(_ id: String, _ text: String) async throws { _ = try await post("/api/sessions/\(id)/type", json: ["text": text], timeout: 200) }
@@ -311,6 +319,7 @@ final class API {
     }
     func stop(_ id: String) async throws -> OkReply { try await post("/api/sessions/\(id)/stop", timeout: 60) }
 #if !WIDGET
+    func search(_ q: String) async throws -> SearchReply { try await get("/api/search?q=\(Self.escaped(q))", as: SearchReply.self) }
     func commands(_ session: String?) async throws -> [SlashCommand] {
         try await get("/api/commands" + (session.map { "?session=\($0)" } ?? ""), as: [SlashCommand].self)
     }

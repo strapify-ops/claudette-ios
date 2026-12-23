@@ -4,6 +4,7 @@ import SwiftUI
 // (bold, italics, code, links) done by AttributedString.
 struct MarkdownView: View {
     let text: String
+    @Environment(\.markedWords) private var marked
 
     enum Part: Hashable {
         case para(String), heading(String, Int), bullet(String, String, Int), quote(String), code(String), table([[String]]), rule
@@ -19,20 +20,20 @@ struct MarkdownView: View {
 
     @ViewBuilder private func view(_ p: Part) -> some View {
         switch p {
-        case .para(let s): Text(Self.inline(s))
+        case .para(let s): Text(inline(s))
         case .heading(let s, let level):
-            Text(Self.inline(s)).font(level <= 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
+            Text(inline(s)).font(level <= 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
         case .bullet(let mark, let s, let depth):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(mark).foregroundStyle(.secondary)
-                Text(Self.inline(s))
+                Text(inline(s))
             }.padding(.leading, 4 + CGFloat(depth) * 18)
         case .quote(let s):
-            Text(Self.inline(s)).foregroundStyle(.secondary).padding(.leading, 10)
+            Text(inline(s)).foregroundStyle(.secondary).padding(.leading, 10)
                 .overlay(alignment: .leading) { Rectangle().fill(.secondary).frame(width: 3) }
         case .code(let s):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(s).font(.system(.footnote, design: .monospaced)).padding(10)
+                Text(Mark.mark(AttributedString(s), marked)).font(.system(.footnote, design: .monospaced)).padding(10)
             }
             .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         case .table(let rows):
@@ -41,7 +42,7 @@ struct MarkdownView: View {
                     ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
                         GridRow {
                             ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                Text(Self.inline(cell)).font(i == 0 ? .footnote.bold() : .footnote)
+                                Text(inline(cell)).font(i == 0 ? .footnote.bold() : .footnote)
                                     .frame(maxWidth: 220, alignment: .leading)
                             }
                         }
@@ -53,6 +54,8 @@ struct MarkdownView: View {
         case .rule: Divider()
         }
     }
+
+    private func inline(_ s: String) -> AttributedString { Mark.mark(Self.inline(s), marked) }
 
     static func inline(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
