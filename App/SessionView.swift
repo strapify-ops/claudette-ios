@@ -117,7 +117,7 @@ struct SessionView: View {
             .defaultScrollAnchor(.bottom)
             .background(Theme.bg)
             .safeAreaInset(edge: .bottom) {
-                Composer(text: $text, files: $files, suggestion: suggestion) {
+                Composer(sessionID: id, text: $text, files: $files, suggestion: suggestion) {
                     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !t.isEmpty || !files.isEmpty else { return }
                     store.send(to: id, text: t, files: files)
@@ -354,6 +354,7 @@ struct OutgoingView: View {
 // MARK: - Composer
 
 struct Composer: View {
+    let sessionID: String
     @Binding var text: String
     @Binding var files: [Attachment]
     let suggestion: String
@@ -368,9 +369,10 @@ struct Composer: View {
                     Button("Paste") { text = suggestion }.font(.footnote.weight(.semibold))
                 }
             }
+            CommandMenu(text: $text, sessionID: sessionID)
             AttachmentBar(files: $files)
             HStack(alignment: .bottom, spacing: 8) {
-                AttachMenu(files: $files)
+                AttachMenu(files: $files, text: $text)
                 PasteTextView(text: $text, placeholder: suggestion.isEmpty ? "Reply to Claude" : suggestion) { files.append(contentsOf: $0) }
                     .padding(.horizontal, 8).padding(.vertical, 2)
                     .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
@@ -394,6 +396,7 @@ struct Composer: View {
 
 struct AttachMenu: View {
     @Binding var files: [Attachment]
+    @Binding var text: String
     @State private var picks: [PhotosPickerItem] = []
     @State private var showPhotos = false
     @State private var showFiles = false
@@ -407,6 +410,9 @@ struct AttachMenu: View {
             }
             Button { showFiles = true } label: { Label("Files", systemImage: "folder") }
             Button { pasteClipboard() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+            // Only into an empty box: a command has to be the first thing in the message.
+            Button { text = "/" } label: { Label("Skills and commands", systemImage: "slash.circle") }
+                .disabled(!text.isEmpty)
         } label: {
             Image(systemName: "plus.circle").font(.system(size: 28)).foregroundStyle(.secondary)
         }

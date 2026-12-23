@@ -26,6 +26,8 @@ struct WaitingEntry: TimelineEntry {
     var date: Date
     var reply: WaitingReply?
     var status: Status
+    var top = 0          // first row on show, moved by the arrows
+    var back = false     // the last move was up the list
     var items: [WaitingItem] { reply?.items ?? [] }
 
     static var sample: WaitingEntry {
@@ -38,14 +40,60 @@ struct WaitingEntry: TimelineEntry {
     }
 }
 
+// Widgets cannot scroll by touch, so arrows move through the list a page at a time. Each size
+// keeps its own place; a fresh list from the PC starts at the top again.
+enum WaitingPage {
+    private static let d = UserDefaults.standard
+    static func top(_ family: String) -> Int { d.integer(forKey: "top-" + family) }
+    static var turnedJustNow: Bool { abs(Date().timeIntervalSince1970 - d.double(forKey: "turnedAt")) < 5 }
+    static var back: Bool { d.bool(forKey: "turnedBack") }
+    static func turn(_ family: String, to: Int) {
+        d.set(to < top(family), forKey: "turnedBack")
+        d.set(max(0, to), forKey: "top-" + family)
+        d.set(Date().timeIntervalSince1970, forKey: "turnedAt")
+    }
+    static func clearTurn() { d.removeObject(forKey: "turnedAt") }
+    static func reset(_ family: String) { d.removeObject(forKey: "top-" + family) }
+    static func name(_ f: WidgetFamily) -> String {
+        switch f { case .systemSmall: return "small"; case .systemLarge: return "large"; default: return "medium" }
+    }
+}
+
+struct TurnPageIntent: AppIntent {
+    static var title: LocalizedStringResource = "Move through waiting sessions"
+    static var isDiscoverable = false
+    @Parameter(title: "Size") var family: String
+    @Parameter(title: "Row") var to: Int
+    init() {}
+    init(family: String, to: Int) { self.family = family; self.to = to }
+    func perform() async throws -> some IntentResult {
+        WaitingPage.turn(family, to: to)
+        return .result()
+    }
+}
+
 enum WaitingSource {
     private static let key = "lastWaiting"
+    private static let offlineKey = "lastWaitingOffline"
 
     static func saved() -> WaitingReply? {
         UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(WaitingReply.self, from: $0) }
     }
 
-    static func load() async -> WaitingEntry {
+    static func load(_ family: WidgetFamily) async -> WaitingEntry {
+        let name = WaitingPage.name(family)
+        // An arrow was tapped: show the next rows of the list already here, without asking the PC.
+        if WaitingPage.turnedJustNow, let reply = saved() {
+            let top = min(WaitingPage.top(name), max(0, reply.items.count - 1))
+            return WaitingEntry(date: Date(), reply: reply, status: UserDefaults.standard.bool(forKey: offlineKey) ? .offline : .ok, top: top, back: WaitingPage.back)
+        }
+        WaitingPage.reset(name)
+        let entry = await fetch()
+        UserDefaults.standard.set(entry.status == .offline, forKey: offlineKey)
+        return entry
+    }
+
+    private static func fetch() async -> WaitingEntry {
         guard API.shared.isConfigured else {
             UserDefaults.standard.removeObject(forKey: key)
             return WaitingEntry(date: Date(), reply: nil, status: .signedOut)
@@ -75,12 +123,12 @@ struct WaitingProvider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (WaitingEntry) -> Void) {
         if context.isPreview { return completion(.sample) }
-        Task { completion(await WaitingSource.load()) }
+        Task { completion(await WaitingSource.load(context.family)) }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<WaitingEntry>) -> Void) {
         Task {
-            let entry = await WaitingSource.load()
+            let entry = await WaitingSource.load(context.family)
             // The PC also nudges the app when the list changes; this is the fallback.
             completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(15 * 60))))
         }
@@ -91,7 +139,10 @@ struct WaitingProvider: TimelineProvider {
 struct RefreshWaitingIntent: AppIntent {
     static var title: LocalizedStringResource = "Refresh waiting sessions"
     static var isDiscoverable = false
-    func perform() async throws -> some IntentResult { .result() }
+    func perform() async throws -> some IntentResult {
+        WaitingPage.clearTurn()
+        return .result()
+    }
 }
 
 // MARK: - Views
@@ -120,8 +171,8 @@ struct WaitingView: View {
         case .accessoryCircular: circular
         case .accessoryRectangular: rectangular
         case .systemSmall: small
-        case .systemLarge: list(rows: 5, lines: 2)
-        default: list(rows: 2, lines: 1)
+        case .systemLarge: list(rows: 5, lines: 2, name: "large")
+        default: list(rows: 2, lines: 1, name: "medium")
         }
     }
 
@@ -170,28 +221,64 @@ struct WaitingView: View {
                 Spacer(minLength: 4)
                 refresh(.topTrailing)
             }
-            if n > 0 { Text(n == 1 ? "needs a reply" : "need a reply").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary) }
-            Spacer(minLength: 6)
-            if let first = entry.items.first {
-                Text(first.title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                stamp(first)
+            if n > 0 {
+                HStack(spacing: 0) {
+                    Text(n == 1 ? "needs a reply" : "need a reply").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                    if n > 1 { arrows(rows: 1, name: "small", width: 28) }
+                }
+            }
+            Spacer(minLength: 4)
+            if let item = current {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(item.title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                    stamp(item)
+                }
+                .id(entry.top)
+                .transition(.push(from: entry.back ? .top : .bottom))
             } else {
                 Text(emptyText).font(.system(size: 13)).lineLimit(3)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // A small widget is one tap target: the newest one waiting.
-        .widgetURL(entry.items.first?.link ?? URL(string: "codebypass://list"))
+        // Outside its buttons a small widget is one tap target: the session on show.
+        .widgetURL(current?.link ?? URL(string: "codebypass://list"))
     }
 
-    private func list(rows: Int, lines: Int) -> some View {
+    private var current: WaitingItem? { entry.items.indices.contains(entry.top) ? entry.items[entry.top] : entry.items.first }
+
+    // Up and down, a page at a time. The one with nowhere to go is dimmed and stays put
+    // (not .disabled: a tap on a disabled button falls through and opens the app).
+    private func arrows(rows: Int, name: String, width: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            arrow("chevron.up", "Earlier in the list", name, to: entry.top - rows, on: entry.top > 0, width)
+            arrow("chevron.down", "Further down the list", name, to: entry.top + rows, on: entry.top + rows < n, width)
+        }
+    }
+
+    private func arrow(_ icon: String, _ label: String, _ name: String, to: Int, on: Bool, _ width: CGFloat) -> some View {
+        Button(intent: TurnPageIntent(family: name, to: on ? max(0, to) : entry.top)) {
+            Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? Color.white : Color.white.opacity(0.25))
+                .frame(width: width, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func list(rows: Int, lines: Int, name: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Text(n == 0 ? "Claude Code" : "\(n) need\(n == 1 ? "s" : "") a reply")
                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(n > 0 ? accent : .white).widgetAccentable()
                 if entry.status == .offline { offlineNote }
                 Spacer(minLength: 4)
-                if n > rows { Text("+\(n - rows) more").font(.system(size: 12)).foregroundStyle(.secondary) }
+                if n > rows {
+                    if entry.status != .offline {
+                        Text(rows == 1 || entry.top + 1 == n ? "\(entry.top + 1) of \(n)" : "\(entry.top + 1)-\(min(n, entry.top + rows)) of \(n)")
+                            .font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    arrows(rows: rows, name: name, width: 34)
+                }
                 refresh(.trailing)
             }
             if n == 0 {
@@ -202,12 +289,14 @@ struct WaitingView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(entry.items.prefix(rows)) { item in
+                    ForEach(entry.items.dropFirst(entry.top).prefix(rows)) { item in
                         Link(destination: item.link) { row(item, lines: lines) }
                     }
                     Spacer(minLength: 0)
                 }
                 .padding(.top, 4)
+                .id(entry.top)
+                .transition(.push(from: entry.back ? .top : .bottom))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

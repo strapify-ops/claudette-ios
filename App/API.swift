@@ -276,6 +276,11 @@ final class API {
         try await post("/api/sessions/\(id)/answer", json: ["id": askID, "answers": answers], timeout: 120)
     }
     func stop(_ id: String) async throws -> OkReply { try await post("/api/sessions/\(id)/stop", timeout: 60) }
+#if !WIDGET
+    func commands(_ session: String?) async throws -> [SlashCommand] {
+        try await get("/api/commands" + (session.map { "?session=\($0)" } ?? ""), as: [SlashCommand].self)
+    }
+#endif
     func models() async throws -> [CatalogModel] { try await get("/api/models", as: [CatalogModel].self) }
     func archive(_ id: String, _ action: String) async throws { _ = try await post("/api/sessions/\(id)/\(action)") }
     // Popups on the PC (server 1.27+): dialogs holding the front, read and pressed from the phone.

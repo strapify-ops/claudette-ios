@@ -345,9 +345,10 @@ struct NewSessionView: View {
                     }
                     ModelPicker(catalog: store.catalog, model: $model, effort: $effort, fast: $fast)
                     AttachmentBar(files: $files)
+                    CommandMenu(text: $text, sessionID: nil)
                     // Same box as the reply composer: attach menu (photos, files, camera) and Paste of images/files.
                     HStack(alignment: .bottom, spacing: 8) {
-                        AttachMenu(files: $files)
+                        AttachMenu(files: $files, text: $text)
                         PasteTextView(text: $text, placeholder: "What should Claude do?", maxLines: 12) { files.append(contentsOf: $0) }
                             .frame(minHeight: 90, alignment: .top)
                             .padding(.horizontal, 8).padding(.vertical, 2)

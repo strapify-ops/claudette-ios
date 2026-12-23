@@ -107,6 +107,12 @@ final class Demo {
                           ["id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "section": "main", "efforts": efforts, "defaultEffort": "medium", "fast": false],
                           ["id": "claude-haiku-5-5", "name": "Haiku 5.5", "section": "main", "efforts": efforts, "defaultEffort": "low", "fast": false]]), 200)
         }
+        if path == "/api/commands" {
+            return (jsonArray([["name": "compact", "about": "Summarise the conversation so far to free up room", "kind": "command"],
+                               ["name": "context", "about": "Show what is filling this session's memory", "kind": "command"],
+                               ["name": "code-review", "about": "Review the current changes for bugs", "kind": "skill"],
+                               ["name": "security-review", "about": "Security review of the pending changes", "kind": "skill"]]), 200)
+        }
         if path == "/api/usage" {
             let reset = Self.iso.string(from: Date().addingTimeInterval(3 * 86400))
             let limit: [String: Any] = ["id": "seven_day", "name": "Weekly, all models", "pct": 38, "resetsAt": reset]
