@@ -26,19 +26,20 @@ enum Block: Identifiable {
     }
 }
 
+// Rows are numbered by the message, not by its place in the list: the PC sends the last 300, so every
+// new message moves all the places along, and each row would redraw as its neighbour.
 func blocks(_ msgs: [Message], working: Bool) -> [Block] {
     var out: [Block] = []
     var i = 0
     while i < msgs.count {
-        let m = msgs[i]
-        if m.r == "user" { out.append(.user(i, m)); i += 1; continue }
-        if m.r == "asst" || m.r == "file" { out.append(.asst(i, m)); i += 1; continue } // files Claude sent show inline, like a reply
-        if m.r == "ask" || m.r == "wrap" { out.append(.card(i, m)); i += 1; continue }
-        let start = i
+        let m = msgs[i], n = m.n ?? i
+        if m.r == "user" { out.append(.user(n, m)); i += 1; continue }
+        if m.r == "asst" || m.r == "file" { out.append(.asst(n, m)); i += 1; continue } // files Claude sent show inline, like a reply
+        if m.r == "ask" || m.r == "wrap" { out.append(.card(n, m)); i += 1; continue }
         var run: [Message] = []
         let own: Set<String> = ["user", "asst", "file", "ask", "wrap"]
         while i < msgs.count, !own.contains(msgs[i].r) { run.append(msgs[i]); i += 1 }
-        out.append(.steps(start, run, live: working && i == msgs.count))
+        out.append(.steps(n, run, live: working && i == msgs.count))
     }
     return out
 }
@@ -59,6 +60,9 @@ struct SessionView: View {
     // Bumped when the app comes back to the front: rebuilding the list fixes iOS leaving it
     // pushed up with an empty grey area until the owner scrolled (29 Nov).
     @State private var listID = 0
+    // At the end the list keeps up with new messages; once the reader scrolls up it holds still.
+    @State private var atEnd = true
+    @State private var hand = ScrollHand()
 
     private var session: Session? { detail?.session ?? store.session(id) }
 
@@ -111,11 +115,26 @@ struct SessionView: View {
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 12).padding(.top, 8)
+                .background(EndWatcher(atEnd: $atEnd, hand: hand) { toEnd(proxy) })
                 .id(listID)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
+            .watchHand(hand)
             .background(Theme.bg)
+            .overlay(alignment: .bottomTrailing) {
+                ZStack {
+                    if !atEnd {
+                        Button { toEnd(proxy) } label: {
+                            Image(systemName: "arrow.down").font(.system(size: 16, weight: .semibold)).frame(width: 40, height: 40)
+                                .background(Theme.userBubble, in: Circle()).overlay(Circle().stroke(.white.opacity(0.15)))
+                        }
+                        .accessibilityLabel("Go to the latest message")
+                        .padding(.trailing, 14).padding(.bottom, 10)
+                        .transition(.opacity)
+                    }
+                }.animation(.easeOut(duration: 0.15), value: atEnd)
+            }
             .safeAreaInset(edge: .bottom) {
                 Composer(sessionID: id, text: $text, files: $files, suggestion: suggestion) {
                     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,14 +143,14 @@ struct SessionView: View {
                     text = ""
                     files = []
                     suggestion = ""
-                    withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+                    toEnd(proxy)
                 }
             }
             .onChange(of: lastSig) { old, _ in
-                if old.isEmpty { proxy.scrollTo("end", anchor: .bottom) } else { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+                if old.isEmpty { proxy.scrollTo("end", anchor: .bottom) } else if atEnd { toEnd(proxy) }
             }
             .onChange(of: scenePhase) { _, phase in
-                guard phase == .active else { return }
+                guard phase == .active, atEnd else { return }   // reading further up: come back to the same place
                 listID += 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { proxy.scrollTo("end", anchor: .bottom) }
             }
@@ -189,6 +208,11 @@ struct SessionView: View {
         }
     }
 
+    private func toEnd(_ proxy: ScrollViewProxy) {
+        atEnd = true
+        withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+    }
+
     @ViewBuilder private func modelButton(_ m: CatalogModel, _ cur: CatalogModel?) -> some View {
         Button { if let mid = m.id { store.send(to: id, text: "/model \(mid)", files: []) } } label: {
             if m.key == cur?.key { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
@@ -201,7 +225,15 @@ struct SessionView: View {
 
     private func load() async {
         do {
-            let d = try await API.shared.detail(id)
+            var d = try await API.shared.detail(id)
+            // While reading further up, messages that drop out of the PC's last 300 stay on screen:
+            // taking them off the top would move the text being read.
+            if !atEnd, let old = detail?.messages, let first = d.messages.first?.n {
+                if let i = old.firstIndex(where: { $0.n == first }) {
+                    let now = Set(d.messages.map(\.n))   // a card that moved down is not shown twice
+                    d.messages.insert(contentsOf: old[..<i].filter { !now.contains($0.n) }, at: 0)
+                } else { atEnd = true }   // away so long that what was being read is gone: start from the end
+            }
             detail = d
             error = nil
             store.reconcile(id, with: d.messages)
@@ -234,7 +266,7 @@ struct BlockView: View {
         switch block {
         case .user(_, let m):
             VStack(alignment: .trailing, spacing: 6) {
-                ImageStrip(keys: m.imgs ?? [], sessionID: sessionID)
+                ImageStrip(keys: m.imgs ?? [], pics: m.pics, sessionID: sessionID)
                 if let t = Optional(cleanAttachmentLines(m.t ?? "", hasImages: !(m.imgs ?? []).isEmpty)), !t.isEmpty {
                     Text(t)
                         .padding(10).background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 14))
@@ -265,7 +297,7 @@ struct BlockView: View {
             // Red only when the steps ended on that error.
             let lastErr = run.lastIndex { $0.r == "err" }
             let stuck = !live && lastErr != nil && !run[(lastErr! + 1)...].contains { $0.r == "tool" }
-            let shots = run.filter { $0.r == "shot" }.flatMap { $0.imgs ?? [] }
+            let shots = run.filter { $0.r == "shot" }
             VStack(alignment: .leading, spacing: 6) {
                 if !tools.isEmpty || errs > 0 {
                     DisclosureGroup(isExpanded: $open) {
@@ -288,7 +320,9 @@ struct BlockView: View {
                 }
                 // Images to review show straight away under the steps, like the desktop's file cards,
                 // instead of hiding inside the folded group.
-                if !shots.isEmpty { ImageStrip(keys: shots, sessionID: sessionID) }
+                if !shots.isEmpty {
+                    ImageStrip(keys: shots.flatMap { $0.imgs ?? [] }, pics: shots.reduce(into: [:]) { $0.merge($1.pics ?? [:]) { a, _ in a } }, sessionID: sessionID)
+                }
             }
         }
     }
@@ -301,7 +335,7 @@ struct QueuedBubble: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            ImageStrip(keys: item.imgs ?? [], sessionID: sessionID)
+            ImageStrip(keys: item.imgs ?? [], pics: item.pics, sessionID: sessionID)
             if let t = item.text, !t.isEmpty {
                 Text(t).padding(10).background(Theme.userBubble.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
             } else if (item.imgs ?? []).isEmpty {
@@ -524,11 +558,12 @@ final class ImageCache {
 
 struct ImageStrip: View {
     let keys: [String]
+    let pics: [String: Pic]?
     let sessionID: String
     var body: some View {
         if !keys.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(keys, id: \.self) { RemoteImage(sessionID: sessionID, key: $0) }
+                ForEach(keys, id: \.self) { RemoteImage(sessionID: sessionID, key: $0, pic: pics?[$0]) }
             }
         }
     }
@@ -537,35 +572,64 @@ struct ImageStrip: View {
 struct RemoteImage: View {
     let sessionID: String
     let key: String
-    @State private var image: UIImage?
+    let pic: Pic?
+    @State private var loaded: (key: NSString, image: UIImage)?
+    @State private var missing = false
+    @State private var tries = 0
     @State private var full = false
     // Set by the session screen: the viewer is shown from there, above the message list, so a
     // refresh that rebuilds this row while Claude is writing cannot close it.
     @Environment(\.openImage) private var openImage
 
-    var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: 320, maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .onTapGesture { if let openImage { openImage(image) } else { full = true } }
-            } else {
-                RoundedRectangle(cornerRadius: 10).fill(Theme.card).frame(width: 160, height: 100)
-                    .overlay(ProgressView())
-            }
-        }
-        .task(id: key) {
-            let ck = "\(sessionID)/\(key)" as NSString
-            if let c = ImageCache.shared.object(forKey: ck) { image = c; return }
-            if let d = try? await API.shared.imageData(session: sessionID, key: key), let img = UIImage(data: d) {
+    private var cacheKey: NSString { (pic?.v ?? "\(sessionID)/\(key)") as NSString }
+    private var image: UIImage? { loaded?.key == cacheKey ? loaded?.image : ImageCache.shared.object(forKey: cacheKey) }
+    // Leaving the app cuts off whatever was loading, so a picture that fails is asked for again a few
+    // times. One the PC says it no longer has is not.
+    private func load() async {
+        let ck = cacheKey
+        missing = false
+        for pause in [0, 1, 3, 10] {
+            if pause > 0 { try? await Task.sleep(for: .seconds(pause)) }
+            if Task.isCancelled || image != nil { return }
+            do {
+                guard let img = UIImage(data: try await API.shared.imageData(session: sessionID, key: key, v: pic?.v)) else { break }
                 ImageCache.shared.setObject(img, forKey: ck)
-                image = img
+                loaded = (ck, img)
+                return
+            } catch is APIError { break } catch {}
+        }
+        if !Task.isCancelled { missing = true }
+    }
+
+    // The space the picture takes, the same before and after it loads, so the text around it never
+    // moves. When the PC can't tell its shape, a standard box that the picture then fits inside.
+    private var box: CGSize {
+        guard let w = pic?.w, let h = pic?.h, w > 0, h > 0 else { return CGSize(width: 320, height: 200) }
+        let k = min(320 / w, 320 / h)
+        return CGSize(width: w * k, height: h * k)
+    }
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(box, contentMode: .fit)
+            .frame(maxWidth: box.width)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    Theme.card.overlay { if missing { Image(systemName: "photo").foregroundStyle(.secondary) } else { ProgressView() } }
+                }
             }
-        }
-        .fullScreenCover(isPresented: $full) {
-            ZoomImage(image: image) { full = false }
-        }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard let image else { if missing { tries += 1 }; return }
+                if let openImage { openImage(image) } else { full = true }
+            }
+            .task(id: "\(cacheKey) \(tries)") { await load() }
+            .fullScreenCover(isPresented: $full) {
+                ZoomImage(image: image) { full = false }
+            }
     }
 }
 
@@ -632,7 +696,7 @@ struct SentFiles: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(files, id: \.k) { f in
-                if f.image { RemoteImage(sessionID: sessionID, key: f.k) }
+                if f.image { RemoteImage(sessionID: sessionID, key: f.k, pic: f.pic) }
                 else { FileCard(file: f, sessionID: sessionID) }
             }
         }
@@ -724,6 +788,53 @@ struct NeedsYouCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.yellow, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+// Knows whether the reader is at the end of the list, and keeps a list that was at its end there. Only
+// a scroll by hand leaves the end; a new message, the keyboard or a growing reply box never does.
+private struct EndWatcher: View {
+    @Binding var atEnd: Bool
+    let hand: ScrollHand
+    let toEnd: () -> Void
+    private struct Reach: Equatable {
+        var top, box, height: CGFloat   // the part of the list on screen starts at top and is box high
+        var left: CGFloat { height - top - box }
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            let seen = g.bounds(of: .scrollView) ?? .zero
+            Color.clear.onChange(of: Reach(top: seen.minY, box: seen.height, height: g.size.height)) { old, new in
+                let now = Date()
+                if new.box != old.box || new.height != old.height { hand.resized = now }
+                let byHand = hand.scrolling || now.timeIntervalSince(hand.resized) > 0.5
+                if new.left < 60 {
+                    if !atEnd { atEnd = true }
+                } else if atEnd, byHand {
+                    if new.top < old.top { atEnd = false }
+                } else if atEnd, new.left > old.left, now.timeIntervalSince(hand.pinned) > 0.3 {
+                    hand.pinned = now
+                    DispatchQueue.main.async(execute: toEnd)
+                }
+            }
+        }
+    }
+}
+
+// Whether a finger is moving the list, and when the list last changed size or was put back at its end.
+private final class ScrollHand {
+    var scrolling = false
+    var resized = Date.distantPast
+    var pinned = Date.distantPast
+}
+
+private extension View {
+    // iOS 17 can't tell; there a scroll counts as by hand when nothing changed size just before it.
+    @ViewBuilder func watchHand(_ hand: ScrollHand) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollPhaseChange { _, p in hand.scrolling = p == .tracking || p == .interacting || p == .decelerating }
+        } else { self }
     }
 }
 

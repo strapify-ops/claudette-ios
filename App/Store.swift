@@ -256,6 +256,7 @@ final class Store: ObservableObject {
             Pairing.forget()
         }
         Keychain.set("token", nil)
+        PictureStore.clear()
         poll?.cancel()
         sessions = []
         path = []

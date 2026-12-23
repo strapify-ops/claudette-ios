@@ -34,6 +34,10 @@ struct Message: Codable, Hashable {
     let r: String          // user | asst | tool | err | shot
     var t: String?
     var imgs: [String]?
+    // Server 1.38+: the message's own number, the same however the window of messages slides, and
+    // the shapes of its pictures by key.
+    var n: Int?
+    var pics: [String: Pic]?
     var ts: String?
     var name: String?
     var short: String?
@@ -49,8 +53,15 @@ struct Message: Codable, Hashable {
     var actions: [WrapAction]?
     var done: Bool?
 
-    struct SentFile: Codable, Hashable { var k: String; var name: String; var image: Bool }
+    struct SentFile: Codable, Hashable {
+        var k: String; var name: String; var image: Bool
+        var w: Double?; var h: Double?; var v: String?
+        var pic: Pic { Pic(w: w, h: h, v: v) }
+    }
 }
+
+// What is known of a picture before the picture itself arrives: its size, and a mark of its content.
+struct Pic: Codable, Hashable { var w: Double?; var h: Double?; var v: String? }
 
 struct AskQuestion: Codable, Hashable {
     var question: String
@@ -67,6 +78,7 @@ struct QueueItem: Codable, Hashable {
     // Server 1.31+: pictures of a message sent from the phone, and where the message was typed.
     // The desktop app records no text for a waiting message, so one typed on the PC has none.
     var imgs: [String]?
+    var pics: [String: Pic]?
     var source: String?
 }
 
@@ -159,6 +171,28 @@ enum Keychain {
         SecItemAdd(add as CFDictionary, nil)
     }
 #endif
+}
+
+// Pictures already fetched, kept for a few days so coming back to a session doesn't download them all
+// again (iOS empties the memory cache whenever the app is put away). Named by the content mark from
+// the PC, so a name always means the same picture.
+enum PictureStore {
+    private static let dir: URL = {
+        let fm = FileManager.default
+        let d = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("pictures", isDirectory: true)
+        try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+        for f in (try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let saved = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let saved, saved < Date().addingTimeInterval(-3 * 86400) { try? fm.removeItem(at: f) }
+        }
+        return d
+    }()
+    private static func file(_ v: String) -> URL? { !v.isEmpty && v.allSatisfy(\.isHexDigit) ? dir.appendingPathComponent(v) : nil }
+    static func get(_ v: String) -> Data? { file(v).flatMap { try? Data(contentsOf: $0) } }
+    static func put(_ v: String, _ d: Data) { if let f = file(v) { try? d.write(to: f, options: .atomic) } }
+    static func clear() {
+        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: f) }
+    }
 }
 
 // MARK: - Client
@@ -293,10 +327,13 @@ final class API {
         _ = try await post("/api/push/apns", json: ["token": token])
     }
 
-    func imageData(session id: String, key: String) async throws -> Data {
+    // v: the picture's content mark, when known; one already on the phone is not fetched again.
+    func imageData(session id: String, key: String, v: String? = nil) async throws -> Data {
+        if let v, let d = PictureStore.get(v) { return d }
         // "i…" keys are transcript images, "f…" keys are files Claude sent with SendUserFile.
-        let (d, status) = try await send(try request("/api/sessions/\(id)/\(key.hasPrefix("f") ? "file" : "img")/\(key)"))
+        let (d, status) = try await send(try request("/api/sessions/\(id)/\(key.hasPrefix("f") ? "file" : "img")/\(key)" + (v.map { "?v=\($0)" } ?? "")))
         try check(d, status)
+        if let v { PictureStore.put(v, d) }
         return d
     }
 
