@@ -65,6 +65,7 @@ struct SessionView: View {
     @State private var hand = ScrollHand()
     // Opened from a search: the message found, held in view until the reader goes back to the latest.
     @State private var jump: Store.Jump?
+    @State private var placing = false     // the list stays unseen until it is at the found words
     @State private var foundAt: Int?       // its number in the session
     @State private var asking: String?     // its time, while the PC is asked for the part around it
 
@@ -88,7 +89,7 @@ struct SessionView: View {
                             }
                             let hit = foundAt == b.id
                             BlockView(block: b, sessionID: id)
-                                .environment(\.markedWords, hit ? jump?.words ?? [] : [])
+                                .environment(\.found, hit ? jump?.found : nil)
                                 .background { if hit { RoundedRectangle(cornerRadius: 10).fill(Theme.accent.opacity(0.13)).padding(-6) } }
                         }
                         if let n = d.newer, n > 0 {
@@ -131,6 +132,7 @@ struct SessionView: View {
                 .padding(.horizontal, 12).padding(.top, 8)
                 .background(EndWatcher(atEnd: $atEnd, hand: hand) { toEnd(proxy) })
                 .id(listID)
+                .opacity(placing && detail != nil ? 0 : 1)
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
@@ -163,7 +165,7 @@ struct SessionView: View {
             .onChange(of: lastSig) { old, _ in
                 if old.isEmpty, let at = foundAt, let b = blocks(detail?.messages ?? [], working: false).first(where: { $0.id == at }) {
                     show(b.key, proxy)
-                } else if old.isEmpty { hand.jumping = false; proxy.scrollTo("end", anchor: .bottom) } else if atEnd { toEnd(proxy) }
+                } else if old.isEmpty { placed(); proxy.scrollTo("end", anchor: .bottom) } else if atEnd { toEnd(proxy) }
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active, atEnd else { return }   // reading further up: come back to the same place
@@ -217,7 +219,7 @@ struct SessionView: View {
         .onChange(of: text) { _, t in Drafts.save(id, text: t, files: files) }
         .onChange(of: files.map(\.id)) { _, _ in Drafts.save(id, text: text, files: files) }
         .task(id: id) {
-            if let j = store.jumps.removeValue(forKey: id) { jump = j; asking = j.ts; hand.jumping = true }
+            if let j = store.jumps.removeValue(forKey: id) { jump = j; asking = j.ts; hand.jumping = true; placing = true }
             while !Task.isCancelled {
                 await load()
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -230,14 +232,24 @@ struct SessionView: View {
         withAnimation { proxy.scrollTo("end", anchor: .bottom) }
     }
 
-    // Puts the message a search found near the top. Twice: the first pass can land before every row
-    // has its height. Until then nothing else may move the list.
+    // Puts the found words a third of the way down the screen; the message's top when the words have
+    // no place of their own (a file's name). Twice: the first pass can land before every row has its
+    // height. Until then the list is not shown and nothing else may move it.
     private func show(_ key: String, _ proxy: ScrollViewProxy) {
-        let spot = UnitPoint(x: 0.5, y: 0.12)
+        func go() {
+            proxy.scrollTo(key, anchor: UnitPoint(x: 0.5, y: 0.12))
+            proxy.scrollTo("found", anchor: UnitPoint(x: 0.5, y: 0.33))
+        }
         atEnd = false
-        DispatchQueue.main.async { proxy.scrollTo(key, anchor: spot) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo(key, anchor: spot) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { hand.jumping = false }
+        DispatchQueue.main.async(execute: go)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: go)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { placing = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { placed() }
+    }
+
+    private func placed() {
+        hand.jumping = false; placing = false
+        if hand.left < 60 { atEnd = true }   // the found message is among the last ones
     }
 
     // Back to the end. From an earlier part of the session the newest messages are fetched first.
@@ -301,7 +313,7 @@ struct BlockView: View {
     let block: Block
     let sessionID: String
     @State private var open = false
-    @Environment(\.markedWords) private var marked
+    @Environment(\.found) private var found
 
     var body: some View {
         switch block {
@@ -309,7 +321,7 @@ struct BlockView: View {
             VStack(alignment: .trailing, spacing: 6) {
                 ImageStrip(keys: m.imgs ?? [], pics: m.pics, sessionID: sessionID)
                 if let t = Optional(cleanAttachmentLines(m.t ?? "", hasImages: !(m.imgs ?? []).isEmpty)), !t.isEmpty {
-                    Text(Mark.mark(AttributedString(t), marked))
+                    MarkedText(t, spot: found.flatMap { Mark.spot([t], $0)?.range })
                         .padding(10).background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14))
                         .messageMenu(key: "u\(m.ts ?? "")\(t.count)", text: t)
@@ -321,7 +333,7 @@ struct BlockView: View {
         case .asst(_, let m):
             VStack(alignment: .leading, spacing: 4) {
                 if m.r == "file" {
-                    if let c = m.t, !c.isEmpty { Text(c).font(.subheadline).foregroundStyle(.secondary) }
+                    if let c = m.t, !c.isEmpty { MarkedText(c, spot: found.flatMap { Mark.spot([c], $0)?.range }).font(.subheadline).foregroundStyle(.secondary) }
                     SentFiles(files: m.files ?? [], sessionID: sessionID)
                 } else {
                     MarkdownView(text: m.t ?? "")
@@ -847,6 +859,7 @@ private struct EndWatcher: View {
         GeometryReader { g in
             let seen = g.bounds(of: .scrollView) ?? .zero
             Color.clear.onChange(of: Reach(top: seen.minY, box: seen.height, height: g.size.height)) { old, new in
+                hand.left = new.left
                 if hand.jumping { return }
                 let now = Date()
                 if new.box != old.box || new.height != old.height { hand.resized = now }
@@ -867,6 +880,7 @@ private struct EndWatcher: View {
 // Whether a finger is moving the list, and when the list last changed size or was put back at its end.
 private final class ScrollHand {
     var scrolling = false
+    var left = CGFloat.infinity   // how much of the list is below the screen
     var jumping = false   // a search result is being put in view
     var resized = Date.distantPast
     var pinned = Date.distantPast

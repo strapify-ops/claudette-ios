@@ -156,11 +156,11 @@ final class Store: ObservableObject {
 
     func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
 
-    // A search result: the session opens at that message, with the words marked.
-    struct Jump { var ts: String; var words: [String] }
+    // A search result: the session opens at the found words, marked.
+    struct Jump { var ts: String; var found: Found }
     var jumps: [String: Jump] = [:]
-    func open(_ hit: SearchHit, words: [String]) {
-        if let ts = hit.ts { jumps[hit.id] = Jump(ts: ts, words: words) }
+    func open(_ hit: SearchHit) {
+        if let ts = hit.ts { jumps[hit.id] = Jump(ts: ts, found: hit.target) }
         open(hit.id)
     }
 

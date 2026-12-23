@@ -17,6 +17,7 @@ struct AskCard: View {
     @ObservedObject private var store = AskPicks.shared
     @State private var sending = false
     @State private var error: String?
+    @Environment(\.found) private var found
 
     private var key: String { m.id ?? "\(sessionID)|\(m.ts ?? "")" }
     private var picked: [Int: Set<String>] {
@@ -42,8 +43,9 @@ struct AskCard: View {
         VStack(alignment: .leading, spacing: 10) {
             if let a = m.answered {
                 Label("Answered", systemImage: "checkmark.circle").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(Array(qs.enumerated()), id: \.offset) { _, q in
-                    Text(q.question).font(.footnote).foregroundStyle(.secondary)
+                let spot = found.flatMap { Mark.spot(qs.map(\.question), $0) }
+                ForEach(Array(qs.enumerated()), id: \.offset) { i, q in
+                    MarkedText(q.question, spot: spot?.piece == i ? spot?.range : nil).font(.footnote).foregroundStyle(.secondary)
                 }
                 Text(a).font(.footnote)
             } else if sent {
@@ -65,7 +67,7 @@ struct AskCard: View {
             Spacer()
             if qs.count > 1 { Text("\(page + 1) of \(qs.count)").font(.caption).foregroundStyle(.secondary) }
         }
-        Text(q.question).font(.subheadline.weight(.medium))
+        MarkedText(q.question, spot: found.flatMap { Mark.spot([q.question], $0)?.range }).font(.subheadline.weight(.medium))
         if multi { Text("Pick any").font(.caption).foregroundStyle(.secondary) }
         ForEach(q.options, id: \.label) { o in
             let on = picked[page, default: []].contains(o.label)
@@ -134,12 +136,14 @@ struct WrapCard: View {
     let sessionID: String
     @EnvironmentObject var store: Store
     @State private var tapped = false
+    @Environment(\.found) private var found
 
     var body: some View {
+        let spot = found.flatMap { Mark.spot([m.recap ?? "", m.ask ?? ""], $0) }
         VStack(alignment: .leading, spacing: 8) {
-            if let r = m.recap, !r.isEmpty { Text(r).font(.footnote).foregroundStyle(.secondary) }
+            if let r = m.recap, !r.isEmpty { MarkedText(r, spot: spot?.piece == 0 ? spot?.range : nil).font(.footnote).foregroundStyle(.secondary) }
             if let a = m.ask, !a.isEmpty {
-                Text(a).font(.subheadline.weight(.medium))
+                MarkedText(a, spot: spot?.piece == 1 ? spot?.range : nil).font(.subheadline.weight(.medium))
                 if m.done != true && !tapped, let acts = m.actions, !acts.isEmpty {
                     HStack(spacing: 8) {
                         ForEach(Array(acts.enumerated()), id: \.offset) { n, x in

@@ -115,7 +115,10 @@ final class Demo {
                 }
                 guard let m = found.last, let t = m["t"] as? String else { continue }
                 totals[s["archived"] as? Bool == true ? 2 : 0] += 1
-                hits.append(["id": id, "ts": m["ts"] ?? "", "r": m["r"] ?? "", "count": found.count, "text": String(t.replacingOccurrences(of: "*", with: "").prefix(180))])
+                let line = String(t.replacingOccurrences(of: "*", with: "").replacingOccurrences(of: "\n", with: " ").prefix(180)) as NSString
+                let marks = words.map { line.range(of: $0, options: .caseInsensitive) }.filter { $0.location != NSNotFound }.sorted { $0.location < $1.location }
+                hits.append(["id": id, "ts": m["ts"] ?? "", "r": m["r"] ?? "", "count": found.count, "text": line, "marks": marks.map { [$0.location, $0.length] },
+                             "near": marks.first?.location ?? 0, "found": marks.map { line.substring(with: $0) }])
             }
             return (json(["hits": hits, "totals": totals, "left": 0]), 200)
         }

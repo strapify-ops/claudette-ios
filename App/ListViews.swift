@@ -58,8 +58,7 @@ struct SessionListView: View {
     @State private var searching = false
     @State private var searchError: String?
 
-    private var words: [String] { Mark.words(query) }
-    private var canSearch: Bool { words.contains { $0.count > 1 } }
+    private var canSearch: Bool { query.split(whereSeparator: \.isWhitespace).contains { $0.filter { $0.isLetter || $0.isNumber }.count > 1 } }
     private var hits: [(hit: SearchHit, s: Session)] {
         guard canSearch else { return [] }
         return (found?.hits ?? []).compactMap { h in store.session(h.id).map { (hit: h, s: $0) } }
@@ -89,7 +88,7 @@ struct SessionListView: View {
     @ViewBuilder private var messageResults: some View {
         Section {
             ForEach(hits, id: \.hit.id) { x in
-                Button { store.open(x.hit, words: words) } label: { SearchHitRow(hit: x.hit, session: x.s, words: words) }
+                Button { store.open(x.hit) } label: { SearchHitRow(hit: x.hit, session: x.s) }
                     .buttonStyle(.plain)
                     .listRowBackground(Theme.card)
             }
