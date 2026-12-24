@@ -77,6 +77,7 @@ struct RootView: View {
             }
         }
         .background(Theme.bg.ignoresSafeArea())
+        .environment(\.openURL, OpenURLAction { store.follow($0) ? .handled : .systemAction })
         .onChange(of: phase) { _, p in
             if p == .active { store.foreground() } else { store.background() }
         }

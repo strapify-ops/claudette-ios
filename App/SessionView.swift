@@ -294,6 +294,7 @@ struct SessionView: View {
             await loadSuggestion(d)
         } catch {
             if (error as? URLError)?.code == .cancelled || error is CancellationError { return }
+            if case APIError.server("not found") = error { self.error = "This session is no longer on your PC."; return }
             self.error = error.localizedDescription
         }
     }

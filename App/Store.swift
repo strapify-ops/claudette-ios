@@ -168,6 +168,14 @@ final class Store: ObservableObject {
         if path.last != id { path = [id] }
     }
 
+    // A link to another session in a reply, written [its title](#local_<id>), which iOS can't open by itself.
+    // It opens on top of this one, so Back returns to where the link was; false for any other link.
+    func follow(_ url: URL) -> Bool {
+        guard url.scheme == nil, url.path.isEmpty, let id = url.fragment, id.hasPrefix("local_") else { return false }
+        if let i = path.lastIndex(of: id) { path = Array(path[...i]) } else { path.append(id) }
+        return true
+    }
+
     func foreground() {
         guard configured else { return }
         poll?.cancel()
