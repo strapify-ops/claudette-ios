@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import QuickLook
 
 // One block in the transcript: a reply, a user message, or a folded run of tool steps.
 enum Block: Identifiable {
@@ -56,6 +57,7 @@ struct SessionView: View {
     @State private var lastSig = ""
     @FocusState private var focused: Bool
     @State private var viewing: ViewedAttachment?   // the picture open full screen, if any
+    @State private var reading: URL?   // the PDF or other file open, if any
     @Environment(\.scenePhase) private var scenePhase
     // Bumped when the app comes back to the front: rebuilding the list fixes iOS leaving it
     // pushed up with an empty grey area until the owner scrolled (29 Nov).
@@ -174,6 +176,8 @@ struct SessionView: View {
             }
         }
         .environment(\.openImage, { viewing = ViewedAttachment(id: UUID(), image: $0) })
+        .environment(\.openFile, { reading = $0 })
+        .quickLookPreview($reading)
         .fullScreenCover(item: $viewing) { v in
             ZoomImage(image: v.image) { viewing = nil }
         }
@@ -760,9 +764,9 @@ struct SentFiles: View {
 struct FileCard: View {
     let file: Message.SentFile
     let sessionID: String
-    @State private var url: URL?
     @State private var loading = false
     @State private var error: String?
+    @Environment(\.openFile) private var openFile
 
     var body: some View {
         Button { Task { await open() } } label: {
@@ -778,9 +782,6 @@ struct FileCard: View {
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
-        .sheet(item: Binding(get: { url.map(PreviewItem.init) }, set: { if $0 == nil { url = nil } })) { item in
-            QuickLook(url: item.url).ignoresSafeArea()
-        }
     }
 
     private func open() async {
@@ -792,15 +793,10 @@ struct FileCard: View {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let u = dir.appendingPathComponent(file.name)
             try d.write(to: u, options: .atomic)
-            url = u
+            openFile?(u)
         } catch { self.error = error.localizedDescription }
     }
 }
-
-struct PreviewItem: Identifiable { let url: URL; var id: String { url.path } }
-
-
-
 
 // Presses the desktop's Stop button for this session, like Esc on the PC.
 struct StopButton: View {
@@ -896,13 +892,20 @@ private extension View {
     }
 }
 
-// Lets a picture deep inside the message list ask the session screen to show it full screen.
+// Lets a picture or file deep inside the message list ask the session screen to show it full screen.
 private struct OpenImageKey: EnvironmentKey {
     static let defaultValue: ((UIImage) -> Void)? = nil
+}
+private struct OpenFileKey: EnvironmentKey {
+    static let defaultValue: ((URL) -> Void)? = nil
 }
 extension EnvironmentValues {
     var openImage: ((UIImage) -> Void)? {
         get { self[OpenImageKey.self] }
         set { self[OpenImageKey.self] = newValue }
+    }
+    var openFile: ((URL) -> Void)? {
+        get { self[OpenFileKey.self] }
+        set { self[OpenFileKey.self] = newValue }
     }
 }
