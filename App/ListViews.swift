@@ -393,6 +393,7 @@ struct NewSessionView: View {
     @State private var phase: String?
     @State private var error: String?
     @State private var busy = false
+    @State private var adding = false
 
     var body: some View {
         NavigationStack {
@@ -413,17 +414,20 @@ struct NewSessionView: View {
                     ModelPicker(catalog: store.catalog, model: $model, effort: $effort, fast: $fast)
                     AttachmentBar(files: $files)
                     CommandMenu(text: $text, sessionID: nil)
-                    // Same box as the reply composer: attach menu (photos, files, camera) and Paste of images/files.
-                    HStack(alignment: .bottom, spacing: 8) {
-                        AttachMenu(files: $files, text: $text)
-                        PasteTextView(text: $text, placeholder: "What should Claude do?", maxLines: 12) { files.append(contentsOf: $0) }
-                            .frame(minHeight: 90, alignment: .top)
-                            .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-                        Button { Task { await start() } } label: {
-                            Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+                    VStack(spacing: 0) {
+                        AttachMenu(open: $adding, files: $files, text: $text)
+                        // Same box as the reply composer: attach menu (photos, files, camera) and Paste of images/files.
+                        HStack(alignment: .bottom, spacing: 8) {
+                            AttachButton(open: $adding)
+                            PasteTextView(text: $text, placeholder: "What should Claude do?", maxLines: 12) { files.append(contentsOf: $0) }
+                                .frame(minHeight: 90, alignment: .top)
+                                .padding(.horizontal, 8).padding(.vertical, 2)
+                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                            Button { Task { await start() } } label: {
+                                Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+                            }
+                            .disabled(!canStart)
                         }
-                        .disabled(!canStart)
                     }
                 }
                 .padding()

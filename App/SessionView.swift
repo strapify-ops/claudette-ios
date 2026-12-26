@@ -451,6 +451,7 @@ struct Composer: View {
     @Binding var files: [Attachment]
     let suggestion: String
     let send: () -> Void
+    @State private var adding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -463,15 +464,18 @@ struct Composer: View {
             }
             CommandMenu(text: $text, sessionID: sessionID)
             AttachmentBar(files: $files)
-            HStack(alignment: .bottom, spacing: 8) {
-                AttachMenu(files: $files, text: $text)
-                PasteTextView(text: $text, placeholder: suggestion.isEmpty ? "Reply to Claude" : suggestion) { files.append(contentsOf: $0) }
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
-                Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+            VStack(spacing: 0) {
+                AttachMenu(open: $adding, files: $files, text: $text)
+                HStack(alignment: .bottom, spacing: 8) {
+                    AttachButton(open: $adding)
+                    PasteTextView(text: $text, placeholder: suggestion.isEmpty ? "Reply to Claude" : suggestion) { files.append(contentsOf: $0) }
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+                    Button(action: send) {
+                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty)
                 }
-                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
@@ -486,7 +490,22 @@ struct Composer: View {
     }
 }
 
+// The plus beside the reply box: opens and closes the row of things to add.
+struct AttachButton: View {
+    @Binding var open: Bool
+    var body: some View {
+        Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+            Image(systemName: "plus.circle").font(.system(size: 28)).foregroundStyle(open ? Theme.accent : .secondary)
+                .rotationEffect(.degrees(open ? 45 : 0))
+        }
+        .accessibilityLabel(open ? "Close the add row" : "Add")
+    }
+}
+
+// What can be added, as one row above the reply box. It is part of the reply bar, so it always sits
+// above the keyboard; the system pop-up menu it replaced could open behind it.
 struct AttachMenu: View {
+    @Binding var open: Bool
     @Binding var files: [Attachment]
     @Binding var text: String
     @State private var picks: [PhotosPickerItem] = []
@@ -495,18 +514,25 @@ struct AttachMenu: View {
     @State private var showCamera = false
 
     var body: some View {
-        Menu {
-            Button { showPhotos = true } label: { Label("Photos", systemImage: "photo.on.rectangle") }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button { showCamera = true } label: { Label("Camera", systemImage: "camera") }
+        // Stays in place when closed: the pickers below hang on it.
+        VStack(spacing: 0) {
+            if open {
+                HStack(alignment: .top, spacing: 4) {
+                    choice("Photos", "photo.on.rectangle") { showPhotos = true }
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        choice("Camera", "camera") { showCamera = true }
+                    }
+                    choice("Files", "folder") { showFiles = true }
+                    choice("Paste", "doc.on.clipboard") { pasteClipboard() }
+                    // Only into an empty box: a command has to be the first thing in the message.
+                    choice("Skills", "slash.circle") { text = "/" }
+                        .disabled(!text.isEmpty).opacity(text.isEmpty ? 1 : 0.35)
+                        .accessibilityLabel("Skills and commands")
+                }
+                .padding(4)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 6)
             }
-            Button { showFiles = true } label: { Label("Files", systemImage: "folder") }
-            Button { pasteClipboard() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
-            // Only into an empty box: a command has to be the first thing in the message.
-            Button { text = "/" } label: { Label("Skills and commands", systemImage: "slash.circle") }
-                .disabled(!text.isEmpty)
-        } label: {
-            Image(systemName: "plus.circle").font(.system(size: 28)).foregroundStyle(.secondary)
         }
         .photosPicker(isPresented: $showPhotos, selection: $picks, maxSelectionCount: 10, matching: .images)
         .onChange(of: picks) { _, items in
@@ -533,6 +559,19 @@ struct AttachMenu: View {
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { img in if let img, let a = Attachment.photo(img) { files.append(a) } }.ignoresSafeArea()
         }
+    }
+
+    private func choice(_ name: String, _ icon: String, _ act: @escaping () -> Void) -> some View {
+        Button { withAnimation(.easeOut(duration: 0.15)) { open = false }; act() } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 20)).frame(height: 24)
+                Text(name).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(Theme.accent)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func pasteClipboard() {
