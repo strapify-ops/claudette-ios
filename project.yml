@@ -9,7 +9,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "1.25.2"
+    MARKETING_VERSION: "1.25.3"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
     CODE_SIGN_STYLE: Automatic
@@ -17,6 +17,8 @@ targets:
   Claudette:
     type: application
     platform: iOS
+    scheme:
+      testTargets: [ClaudetteUITests]
     sources:
       - App
     dependencies:
@@ -91,3 +93,15 @@ targets:
           NSAllowsArbitraryLoads: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  # On-screen tests, run by hand on a simulator. They use the demo, so no PC is needed.
+  ClaudetteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests
+    dependencies:
+      - target: Claudette
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: au.com.strapify.claudette.uitests
+        GENERATE_INFOPLIST_FILE: YES

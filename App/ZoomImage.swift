@@ -133,3 +133,8 @@ final class CenteringScrollView: UIScrollView, UIScrollViewDelegate {
         }
     }
 }
+
+// Lets the swipe-down recogniser run next to the scroll view's own gestures.
+final class AlongsideOthers: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}

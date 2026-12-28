@@ -481,10 +481,13 @@ struct Composer: View {
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background(.bar)
         // A swipe down that starts on the reply bar closes the keyboard at once, so the finger
-        // never lands on keys while the keyboard is still up.
+        // never lands on keys while the keyboard is still up. In the reply box the box decides, and
+        // while the "/" list is open the swipe is for scrolling it.
         .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { g in
-            if g.translation.height > 12, abs(g.translation.height) > abs(g.translation.width) {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            guard g.translation.height > 12, abs(g.translation.height) > abs(g.translation.width), SlashCommand.query(text) == nil else { return }
+            let app = UIApplication.shared
+            if !app.sendAction(#selector(PastingTextView.swipedDownOnBar), to: nil, from: nil, for: nil) {
+                app.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
         })
     }

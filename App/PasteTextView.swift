@@ -4,14 +4,26 @@ import UniformTypeIdentifiers
 
 // The reply box. A UITextView rather than a SwiftUI TextField so Paste also takes images,
 // screenshots and files from the clipboard and turns them into attachments.
-struct PasteTextView: UIViewRepresentable {
+struct PasteTextView: View {
     @Binding var text: String
     var placeholder: String
     var maxLines: CGFloat = 8
     let onFiles: ([Attachment]) -> Void
 
-    func makeUIView(context: Context) -> PastingTextView {
-        let v = PastingTextView()
+    var body: some View {
+        PasteBox(text: $text, placeholder: placeholder, maxLines: maxLines, onFiles: onFiles)
+            .padding(.horizontal, -PasteBoxView.room.width).padding(.vertical, -PasteBoxView.room.height)
+    }
+}
+
+private struct PasteBox: UIViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+    var maxLines: CGFloat
+    let onFiles: ([Attachment]) -> Void
+
+    func makeUIView(context: Context) -> PasteBoxView {
+        let outer = PasteBoxView(), v = outer.box
         v.delegate = context.coordinator
         v.font = .preferredFont(forTextStyle: .body)
         v.adjustsFontForContentSizeCategory = true
@@ -22,39 +34,65 @@ struct PasteTextView: UIViewRepresentable {
         v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         v.onFiles = onFiles
         v.placeholderLabel.text = placeholder
-        return v
+        return outer
     }
 
-    func updateUIView(_ v: PastingTextView, context: Context) {
+    func updateUIView(_ outer: PasteBoxView, context: Context) {
+        let v = outer.box
         if v.text != text { v.text = text }
         v.onFiles = onFiles
         v.placeholderLabel.text = placeholder
         v.placeholderLabel.isHidden = !text.isEmpty
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView v: PastingTextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView outer: PasteBoxView, context: Context) -> CGSize? {
+        let v = outer.box, room = PasteBoxView.room
         let w = proposal.width ?? 280
-        let fit = v.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
+        let fit = v.sizeThatFits(CGSize(width: w - 2 * room.width, height: .greatestFiniteMagnitude))
         let maxH = (v.font?.lineHeight ?? 20) * maxLines + 16
         v.isScrollEnabled = fit.height > maxH
-        return CGSize(width: w, height: min(fit.height, maxH))
+        return CGSize(width: w, height: min(fit.height, maxH) + 2 * room.height)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: PasteTextView
-        init(_ p: PasteTextView) { parent = p }
+        var parent: PasteBox
+        init(_ p: PasteBox) { parent = p }
         func textViewDidChange(_ tv: UITextView) {
             parent.text = tv.text
             (tv as? PastingTextView)?.placeholderLabel.isHidden = !tv.text.isEmpty
-            tv.invalidateIntrinsicContentSize()
+            tv.superview?.invalidateIntrinsicContentSize()
         }
     }
 }
 
+// The box with some room around it that takes touches while words are selected: the knob of a selection handle on the
+// first or last line sticks out of the box, and a finger on that part reached nobody.
+final class PasteBoxView: UIView {
+    static let room = CGSize(width: 8, height: 12)
+    let box = PastingTextView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(box)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        box.frame = bounds.insetBy(dx: Self.room.width, dy: Self.room.height)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if hit !== self { return hit }
+        return box.isFirstResponder && box.selectedRange.length > 0 ? box : nil
+    }
+}
+
 final class PastingTextView: UITextView {
-    private let panDelegate = AlongsideOthers()
+    private let swipe = SwipeDownToClose()
     var onFiles: (([Attachment]) -> Void)?
     let placeholderLabel = UILabel()
 
@@ -65,11 +103,7 @@ final class PastingTextView: UITextView {
         placeholderLabel.numberOfLines = 1
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(placeholderLabel)
-        // Swiping down from inside the box closes the keyboard (unless the text itself is scrolling).
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(swipedDown(_:)))
-        pan.cancelsTouchesInView = false
-        pan.delegate = panDelegate
-        addGestureRecognizer(pan)
+        addGestureRecognizer(swipe)
         NSLayoutConstraint.activate([
             placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
             placeholderLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
@@ -78,11 +112,9 @@ final class PastingTextView: UITextView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func swipedDown(_ g: UIPanGestureRecognizer) {
-        let t = g.translation(in: self)
-        guard g.state == .changed, t.y > 12, abs(t.y) > abs(t.x), isFirstResponder else { return }
-        if isScrollEnabled && contentOffset.y > 0 { return }
-        resignFirstResponder()
+    // A swipe down on the reply bar. One that started in this box is up to `swipe`.
+    @objc func swipedDownOnBar() {
+        if !swipe.hasFinger { resignFirstResponder() }
     }
 
     private var clipboardHasFiles: Bool {
@@ -125,7 +157,64 @@ final class PastingTextView: UITextView {
     }
 }
 
-// Lets the swipe-down recogniser run next to the text view's own gestures.
-final class AlongsideOthers: NSObject, UIGestureRecognizerDelegate {
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+// Swiping down from inside the box closes the keyboard. Follows the finger without ever taking it from iOS, and leaves
+// the keyboard alone when the finger is for the text: on a selection handle, the cursor or the magnifier, or scrolling
+// back up in a long text. (Dragging a handle down used to close the keyboard.)
+final class SwipeDownToClose: UIGestureRecognizer {
+    private var start = CGPoint.zero
+    private var isForText = false
+    private var isDown = false
+    private var liftedAt = Date.distantPast
+    // A finger is on the box, or was a moment ago: SwiftUI tells the reply bar of a finger slightly late.
+    var hasFinger: Bool { isDown || -liftedAt.timeIntervalSinceNow < 0.3 }
+
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+    }
+
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+
+    // One of the text's own gestures has the finger. Scrolling doesn't count: a short text only bounces.
+    private var isTakenByText: Bool {
+        (view?.gestureRecognizers ?? []).contains {
+            $0 !== self && $0 !== (view as? UIScrollView)?.panGestureRecognizer && [.began, .changed].contains($0.state)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard !isDown, let box = view as? UITextView, let touch = touches.first else { isForText = true; return }
+        isDown = true
+        start = touch.location(in: nil)
+        isForText = box.isScrollEnabled && box.contentOffset.y > 0
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard !isForText, let now = touches.first?.location(in: nil), now.y - start.y > 12, now.y - start.y > abs(now.x - start.x) else { return }
+        // The text may be taking the finger with this very movement: decide once everyone has seen it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let box = self.view, box.isFirstResponder, !self.isForText else { return }
+            if self.isTakenByText { self.isForText = true } else { box.resignFirstResponder() }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        isDown = false
+        liftedAt = Date()
+    }
 }
