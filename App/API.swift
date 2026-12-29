@@ -56,6 +56,7 @@ struct Message: Codable, Hashable {
     struct SentFile: Codable, Hashable {
         var k: String; var name: String; var image: Bool
         var w: Double?; var h: Double?; var v: String?
+        var size: Int?   // bytes, for files that are not pictures (server 1.41+)
         var pic: Pic { Pic(w: w, h: h, v: v) }
     }
 }
@@ -343,6 +344,16 @@ final class API {
         let (d, status) = try await send(try request("/api/sessions/\(id)/\(key.hasPrefix("f") ? "file" : "img")/\(key)" + (v.map { "?v=\($0)" } ?? "")))
         try check(d, status)
         if let v { PictureStore.put(v, d) }
+        return d
+    }
+
+    // One piece of a sent file (server 1.41+). v: the mark that came with the file, so the PC refuses when
+    // the file has changed since.
+    func filePiece(session id: String, key: String, v: String, from: Int, len: Int) async throws -> Data {
+        var req = try request("/api/sessions/\(id)/file/\(key)?from=\(from)&len=\(len)&v=\(v)")
+        req.timeoutInterval = 12
+        let (d, status) = try await send(req)
+        try check(d, status)
         return d
     }
 

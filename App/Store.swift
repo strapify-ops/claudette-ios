@@ -275,6 +275,7 @@ final class Store: ObservableObject {
         }
         Keychain.set("token", nil)
         PictureStore.clear()
+        FileFetch.clear()
         ListStore.clear()
         poll?.cancel()
         sessions = []

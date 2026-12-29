@@ -1,7 +1,6 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
-import QuickLook
 
 // One block in the transcript: a reply, a user message, or a folded run of tool steps.
 enum Block: Identifiable {
@@ -177,7 +176,9 @@ struct SessionView: View {
         }
         .environment(\.openImage, { viewing = ViewedAttachment(id: UUID(), image: $0) })
         .environment(\.openFile, { reading = $0 })
-        .quickLookPreview($reading)
+        .fullScreenCover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { reading = nil } })) {
+            if let reading { FileViewer(url: reading) { self.reading = nil } }
+        }
         .fullScreenCover(item: $viewing) { v in
             ZoomImage(image: v.image) { viewing = nil }
         }
@@ -806,17 +807,24 @@ struct SentFiles: View {
 struct FileCard: View {
     let file: Message.SentFile
     let sessionID: String
-    @State private var loading = false
+    @ObservedObject private var fetch = FileFetch.shared
     @State private var error: String?
     @Environment(\.openFile) private var openFile
+    private var done: Double? { fetch.progress["\(sessionID)/\(file.k)"] }
+    private var isVideo: Bool { FileViewer.isVideo(file.name) }
+    private var status: String {
+        if let done { return done > 0 ? "Downloading… \(Int(done * 100))%" : "Downloading…" }
+        let size = file.size.map { ", " + ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
+        return error ?? ((isVideo ? "Tap to play" : "Tap to open") + size)
+    }
 
     var body: some View {
         Button { Task { await open() } } label: {
             HStack(spacing: 10) {
-                Image(systemName: "doc.fill").font(.title2).foregroundStyle(Theme.accent)
+                Image(systemName: isVideo ? "play.rectangle.fill" : "doc.fill").font(.title2).frame(width: 32).foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(file.name).font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(.primary)
-                    Text(error ?? (loading ? "Downloading…" : "Tap to open")).font(.caption).foregroundStyle(error == nil ? Color.secondary : Color.red)
+                    Text(status).font(.caption).monospacedDigit().foregroundStyle(error == nil || done != nil ? Color.secondary : Color.red)
                 }
                 Spacer(minLength: 0)
             }
@@ -827,16 +835,9 @@ struct FileCard: View {
     }
 
     private func open() async {
-        loading = true; error = nil
-        defer { loading = false }
-        do {
-            let d = try await API.shared.imageData(session: sessionID, key: file.k)
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sent-\(file.k)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let u = dir.appendingPathComponent(file.name)
-            try d.write(to: u, options: .atomic)
-            openFile?(u)
-        } catch { self.error = error.localizedDescription }
+        guard done == nil else { return }   // already on its way
+        error = nil
+        do { openFile?(try await FileFetch.shared.get(file, session: sessionID)) } catch { self.error = error.localizedDescription }
     }
 }
 
