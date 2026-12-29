@@ -30,13 +30,14 @@ struct LoadingNote: View {
 // Over a screen that already shows something: says so when it has stopped being up to date.
 struct StaleNote: View {
     let watch: LoadWatch
+    var kept = false       // the screen shows what the phone had saved
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { c in
-            if let l = watch.look(c.date), let old = l.sinceUpdate, old > 15 {
+            if let l = watch.look(c.date), let old = l.sinceUpdate ?? (kept ? l.waited + 13 : nil), old > 15 {
                 HStack(spacing: 10) {
                     Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Not updated for \(old < 90 ? "\(Int(old)) s" : "\(Int(old / 60)) min")").font(.footnote.weight(.medium))
+                        Text(kept ? "Saved messages. Getting the new ones" : "Not updated for \(old < 90 ? "\(Int(old)) s" : "\(Int(old / 60)) min")").font(.footnote.weight(.medium))
                         Text(l.line).font(.caption).foregroundStyle(.secondary)
                         if let more = l.more { Text(more).font(.caption).foregroundStyle(.secondary) }
                     }

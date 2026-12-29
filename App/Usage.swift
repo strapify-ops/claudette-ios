@@ -84,7 +84,7 @@ struct UsageButton: View {
         .accessibilityLabel("Plan usage")
         .task {
             while !Task.isCancelled {
-                reply = try? await API.shared.usage()
+                if let r = try? await API.shared.usage() { reply = r }   // a dropped signal keeps the last figures
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
             }
         }

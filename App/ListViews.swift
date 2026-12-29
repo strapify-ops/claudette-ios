@@ -185,9 +185,9 @@ struct SessionListView: View {
             }
             if tab == 0 {
                 ForEach(store.pendingNew) { p in
-                    PendingNewRow(p: p)
-                        .listRowBackground(p.failed ? Color.red.opacity(0.28) : Theme.card)
-                        .swipeActions { Button("Dismiss", role: .destructive) { store.dismissNew(p.id) } }
+                    NavigationLink(value: OutJob.newRoute + p.id.uuidString) { PendingNewRow(p: p) }
+                        .listRowBackground(p.state == .failed ? Color.red.opacity(0.28) : Theme.card)
+                        .swipeActions { if p.state == .failed { Button("Dismiss", role: .destructive) { store.dismiss(p.id) } } }
                 }
             }
             ForEach(tree, id: \.s.id) { item in
@@ -212,7 +212,7 @@ struct SessionListView: View {
                     .listRowBackground(Theme.card)
                     .swipeActions {
                         Button(s.archived ? "Restore" : "Archive") {
-                            Task { try? await API.shared.archive(s.id, s.archived ? "unarchive" : "archive"); await store.loadList() }
+                            Task { await store.archive(s.id, s.archived ? "unarchive" : "archive") }
                         }.tint(s.archived ? .blue : .gray)
                     }
             }
@@ -355,12 +355,12 @@ struct PopupCard: View {
 
 // A new session the phone sent: there at once, red with Retry / Edit / Dismiss if it failed.
 struct PendingNewRow: View {
-    let p: PendingNew
+    let p: Outgoing
     @EnvironmentObject var store: Store
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            if p.failed {
+            if p.state == .failed {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.caption).padding(.top, 3)
             } else {
                 ProgressView().controlSize(.mini).padding(.top, 3)
@@ -371,17 +371,17 @@ struct PendingNewRow: View {
                     Spacer(minLength: 6)
                     Text(MsgTime.listStamp(p.at)).font(.caption).foregroundStyle(.tertiary)
                 }
-                Text(p.failed ? "Failed: \(p.error ?? "not started")" : p.phase)
-                    .font(.footnote).foregroundStyle(p.failed ? Color.red : Theme.accent).lineLimit(3)
-                if p.failed {
+                Text(p.state == .failed ? "Not started: \(p.error ?? "")" : p.line)
+                    .font(.footnote).foregroundStyle(p.state == .failed ? Color.red : Theme.accent).lineLimit(3)
+                if p.state == .failed {
                     HStack(spacing: 18) {
-                        Button("Retry") { store.retryNew(p.id) }.fontWeight(.semibold)
+                        Button("Retry") { store.retry(p.id) }.fontWeight(.semibold)
                         Button("Edit") { store.editNew(p.id) }
-                        Button("Dismiss") { store.dismissNew(p.id) }.foregroundStyle(.secondary)
+                        Button("Dismiss") { store.dismiss(p.id) }.foregroundStyle(.secondary)
                     }
                     .font(.footnote).buttonStyle(.borderless).padding(.top, 2)
                 }
-                Text("\(p.model) · \(p.effort)").font(.caption2).foregroundStyle(.tertiary)
+                Text("\(p.model ?? "") · \(p.effort ?? "")").font(.caption2).foregroundStyle(.tertiary)
             }
         }
         .padding(.vertical, 2)
@@ -460,8 +460,8 @@ struct NewSessionView: View {
 
     private func start() async {
         guard canStart else { return }
-        // Hand off and close at once: the session shows in the list straight away, red with Retry if the PC never starts it.
-        store.startNew(text: text.trimmingCharacters(in: .whitespacesAndNewlines), files: files, model: model, effort: effort, fast: fast && current?.fast == true)
+        // Hand off and go straight into it: more can be added while the PC starts it.
+        guard store.startNew(text: text.trimmingCharacters(in: .whitespacesAndNewlines), files: files, model: model, effort: effort, fast: fast && current?.fast == true) else { return }
         text = ""
         files = []
         Drafts.clear("new")

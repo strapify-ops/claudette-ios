@@ -45,9 +45,14 @@ func blocks(_ msgs: [Message], working: Bool) -> [Block] {
 }
 
 struct SessionView: View {
-    let id: String
+    // The session's id, or "new:<id>" for one the PC is still starting: the screen stays the same one
+    // when the real id comes in, with whatever is being typed.
+    let route: String
+    private var id: String { store.started[route] ?? route }
+    private var starting: Bool { id.hasPrefix(OutJob.newRoute) }
     @EnvironmentObject var store: Store
     @State private var detail: Detail?
+    @State private var kept: Detail?       // as saved on the phone, until the PC has answered
     @State private var error: String?
     @State private var text = ""
     @State private var files: [Attachment] = []
@@ -143,6 +148,10 @@ struct SessionView: View {
                             NeedsYouCard(text: n)
                         }
                         }
+                    } else {
+                        ForEach(store.outgoing[id] ?? []) { o in OutgoingView(o: o, sessionID: id) }
+                    }
+                    if detail != nil || starting {
                     } else if let error {
                         Text(error).foregroundStyle(.orange)
                     } else {
@@ -176,7 +185,7 @@ struct SessionView: View {
                 Composer(sessionID: id, text: $text, files: $files, suggestion: suggestion) {
                     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !t.isEmpty || !files.isEmpty else { return }
-                    store.send(to: id, text: t, files: files)
+                    guard store.send(to: id, text: t, files: files) else { return }
                     text = ""
                     files = []
                     suggestion = ""
@@ -206,7 +215,7 @@ struct SessionView: View {
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
                 if let linked { LinkedFileNote(link: linked, sessionID: id) { self.linked = nil } }
-                if detail != nil { StaleNote(watch: watch).padding(.top, 6) }
+                if detail != nil { StaleNote(watch: watch, kept: kept != nil).padding(.top, 6) }
             }
         }
         .fullScreenCover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { reading = nil } })) {
@@ -215,7 +224,7 @@ struct SessionView: View {
         .fullScreenCover(item: $viewing) { v in
             ZoomImage(image: v.image) { viewing = nil }
         }
-        .navigationTitle(session?.title ?? "Session")
+        .navigationTitle(session?.title ?? (starting ? "New session" : "Session"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -223,7 +232,7 @@ struct SessionView: View {
                     if let s = session {
                         Text([s.model, s.effort].compactMap { $0 }.joined(separator: " · "))
                         if let p = s.pending, s.pendingError != nil {
-                            Button("Try \(p == "archive" ? "archiving" : "restoring") again") { Task { try? await API.shared.archive(id, "cancel"); act(p) } }
+                            Button("Try \(p == "archive" ? "archiving" : "restoring") again") { Task { await store.archive(id, "cancel"); act(p) } }
                             Button("Dismiss the error") { act("cancel") }
                         } else if let p = s.pending {
                             Button("Cancel \(p == "archive" ? "archiving" : "restoring")") { act("cancel") }
@@ -250,17 +259,27 @@ struct SessionView: View {
                             Button { store.send(to: id, text: "/fast", files: []) } label: { Label("Fast mode (toggle)", systemImage: "hare") }
                         }
                     }
-                } label: { Image(systemName: "ellipsis.circle") }
+                } label: { Image(systemName: "ellipsis.circle") }.disabled(session == nil)
             }
         }
         .onAppear { (text, files) = Drafts.load(id) }
+        .onChange(of: id) { old, now in Drafts.save(now, text: text, files: files); Drafts.clear(old) }
         .onChange(of: text) { _, t in Drafts.save(id, text: t, files: files) }
         .onChange(of: files.map(\.id)) { _, _ in Drafts.save(id, text: text, files: files) }
         .task(id: id) {
             if let j = store.jumps.removeValue(forKey: id) { jump = j; asking = j.ts; hand.jumping = true; placing = true }
+            guard !starting else { return }
+            // At once what it looked like last time; then what is new.
+            if asking == nil, detail == nil, !Demo.on, let d = DetailStore.load(id) {
+                kept = d
+                var old = d
+                old.session.working = nil; old.session.pending = nil; old.queue = nil   // true then, not now
+                detail = old
+                lastSig = "kept"
+            }
             while !Task.isCancelled {
                 await load()
-                try? await Task.sleep(for: .seconds(detail == nil && self.error == nil ? 1 : 3))
+                try? await Task.sleep(for: .seconds(detail == nil && self.error == nil ? 1 : detail?.session.isWorking == true ? 2 : 3))
             }
         }
     }
@@ -305,16 +324,21 @@ struct SessionView: View {
     }
 
     private func act(_ action: String) {
-        Task { try? await API.shared.archive(id, action); await store.loadList(); await load() }
+        Task { await store.archive(id, action); await load() }
     }
 
     private func load() async {
+        guard !starting else { return }
         do {
             // Reading the end of the session again: from here on it is an ordinary open session.
             if atEnd, !hand.jumping, detail?.newer == 0 { asking = nil }
             let asked = asking
-            var d = try await watch.run { try await API.shared.detail(id, at: asked) }
+            let have = asked == nil ? (kept ?? detail)?.tag ?? "" : ""
+            let new = try await watch.run { try await API.shared.detail(id, at: asked, have: have) }
             guard asked == asking else { return }   // went back to the latest while this was on its way
+            guard var d = new ?? kept else { error = nil; return }     // nothing new
+            kept = nil
+            if new != nil { DetailStore.save(d) }
             // While reading further up, messages that drop out of the PC's last 300 stay on screen:
             // taking them off the top would move the text being read.
             if !atEnd, let old = detail?.messages, let first = d.messages.first?.n {
@@ -332,7 +356,7 @@ struct SessionView: View {
             await loadSuggestion(d)
         } catch {
             if (error as? URLError)?.code == .cancelled || error is CancellationError { return }
-            if case APIError.server("not found") = error { self.error = "This session is no longer on your PC."; return }
+            if case APIError.server("not found") = error { self.error = "This session is no longer on your PC."; if kept != nil { store.say(self.error!); kept = nil }; return }
             self.error = error is URLError ? nil : error.localizedDescription   // a bad signal: the loading note says so
         }
     }
@@ -447,6 +471,18 @@ struct QueuedBubble: View {
     }
 }
 
+extension Outgoing {
+    // Where it is right now, in one line.
+    var line: String {
+        switch state {
+        case .uploading: return note.map { "\($0) \(Int(progress * 100))% sent." } ?? "Sending the attachment\(files > 1 ? "s" : ""), \(Int(progress * 100))%. You can close the app."
+        case .sending: return note ?? "Sending. You can close the app."
+        case .sent: return isNew ? "Started." : "Sent. Waiting for it to show in the session."
+        case .failed: return error ?? ""
+        }
+    }
+}
+
 struct OutgoingView: View {
     let o: Outgoing
     let sessionID: String
@@ -456,20 +492,15 @@ struct OutgoingView: View {
         VStack(alignment: .trailing, spacing: 4) {
             Text(o.text.isEmpty ? "(attachments)" : o.text)
                 .padding(10).background(Theme.userBubble.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
-            switch o.state {
-            case .uploading:
-                ProgressView(value: o.progress).frame(width: 160)
-                Text("Uploading \(Int(o.progress * 100))%. Keep CodeBypass open.").font(.caption).foregroundStyle(.orange)
-            case .sending:
-                Text("Sending…").font(.caption).foregroundStyle(.secondary)
-            case .sent:
-                Text("Sent. Waiting for it to show in the session.").font(.caption).foregroundStyle(.secondary)
-            case .failed:
+            if o.state == .uploading { ProgressView(value: o.progress).frame(width: 160) }
+            if o.state == .failed {
                 HStack {
-                    Text("Not sent: \(o.error ?? "")").font(.caption).foregroundStyle(.red)
-                    Button("Retry") { store.retry(sessionID, o.id) }.font(.caption.weight(.semibold))
-                    Button("Dismiss") { store.dismiss(sessionID, o.id) }.font(.caption)
+                    Text("\(o.isNew ? "Not started" : "Not sent"): \(o.error ?? "")").font(.caption).foregroundStyle(.red)
+                    Button("Retry") { store.retry(o.id) }.font(.caption.weight(.semibold))
+                    Button("Dismiss") { store.dismiss(o.id) }.font(.caption)
                 }
+            } else {
+                Text(o.line).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -575,22 +606,30 @@ struct AttachMenu: View {
         .onChange(of: picks) { _, items in
             guard !items.isEmpty else { return }
             Task {
+                var lost = 0
                 for item in items {
                     if let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d), let a = Attachment.photo(img) {
                         files.append(a)
-                    }
+                    } else { lost += 1 }
                 }
                 picks = []
+                if lost > 0 { Store.shared.say("\(lost) photo\(lost == 1 ? "" : "s") could not be read, so \(lost == 1 ? "it was" : "they were") not attached. A photo still in iCloud needs a signal first.") }
             }
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in
-            guard case .success(let urls) = r else { return }
+            guard case .success(let urls) = r else {
+                if case .failure(let e) = r { Store.shared.say("Not attached: \(e.localizedDescription)") }
+                return
+            }
             for u in urls {
                 let ok = u.startAccessingSecurityScopedResource()
                 defer { if ok { u.stopAccessingSecurityScopedResource() } }
-                if let d = try? Data(contentsOf: u) {
-                    files.append(Attachment(name: u.lastPathComponent, data: d, preview: nil))
-                }
+                do {
+                    let size = try u.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard size <= 100 << 20 else { Store.shared.say("\(u.lastPathComponent) is over 100 MB, so it was not attached."); continue }
+                    guard size > 0 else { Store.shared.say("\(u.lastPathComponent) is empty, so it was not attached."); continue }
+                    files.append(Attachment(name: u.lastPathComponent, data: try Data(contentsOf: u), preview: nil))
+                } catch { Store.shared.say("\(u.lastPathComponent) was not attached: \(error.localizedDescription)") }
             }
         }
         .fullScreenCover(isPresented: $showCamera) {

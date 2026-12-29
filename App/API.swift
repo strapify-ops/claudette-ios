@@ -92,6 +92,7 @@ struct Detail: Codable {
     // messages come after the part that was sent.
     var at: Int?
     var newer: Int?
+    var tag: String?   // names exactly this answer (server 1.45+)
 }
 
 struct OkReply: Codable {
@@ -418,8 +419,15 @@ final class API {
         return try JSONDecoder().decode(ListChange.self, from: d)
     }
     // at: the time of a message to show, wherever it is in the session.
-    func detail(_ id: String, at: String? = nil) async throws -> Detail {
-        try await get("/api/sessions/\(id)?limit=300" + (at.map { "&at=\(Self.escaped($0))" } ?? ""), as: Detail.self, timeout: 20)
+    // have: the tag of what the phone already shows; nil comes back when that is still all there is.
+    func detail(_ id: String, at: String? = nil, have: String = "") async throws -> Detail? {
+        struct Same: Decodable { var same: Bool }
+        var req = try request("/api/sessions/\(id)?limit=300&have=\(have)" + (at.map { "&at=\(Self.escaped($0))" } ?? ""))
+        req.timeoutInterval = 20
+        let (d, status) = try await send(req)
+        try check(d, status)
+        if d.count < 200, let s = try? JSONDecoder().decode(Same.self, from: d), s.same { return nil }
+        return try JSONDecoder().decode(Detail.self, from: d)
     }
     static func escaped(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
     func suggest(_ id: String) async throws -> String { try await get("/api/sessions/\(id)/suggest", as: Suggestion.self).text ?? "" }

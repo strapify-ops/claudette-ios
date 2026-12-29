@@ -28,7 +28,13 @@ enum Theme {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        _ = Store.shared     // what was on its way goes on, also when iOS starts the app unseen
         return true
+    }
+
+    // iOS finished sending something while the app was closed.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        Outbox.shared.finished = completionHandler
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -44,19 +50,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         WidgetCenter.shared.reloadAllTimelines()
-        completionHandler(.newData)
+        let sid = userInfo["sid"] as? String
+        Task {
+            if let sid { await DetailStore.fetch(sid) }
+            await Outbox.shared.tick()
+            completionHandler(.newData)
+        }
     }
 
     // Banner while the app is open, unless that session is already on screen.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let sid = notification.request.content.userInfo["sid"] as? String
-        let showing = await MainActor.run { Store.shared.path.last }
-        return sid != nil && sid == showing ? [] : [.banner, .sound]
+        let info = notification.request.content.userInfo
+        let sid = info["sid"] as? String, job = info["job"] as? String
+        let here = await MainActor.run { () -> Bool in
+            guard let p = Store.shared.path.last else { return false }
+            return p == sid || Store.shared.started[p] == sid && sid != nil || p == OutJob.newRoute + (job ?? "-")
+        }
+        return here ? [] : [.banner, .sound]
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        if let sid = response.notification.request.content.userInfo["sid"] as? String {
-            await MainActor.run { Store.shared.open(sid) }
+        let info = response.notification.request.content.userInfo
+        let sid = info["sid"] as? String, job = info["job"] as? String
+        await MainActor.run {
+            let s = Store.shared
+            if let sid, !sid.hasPrefix(OutJob.newRoute) { s.open(sid) }
+            // A session that never started: to its red message, when it is still there.
+            else if let p = [sid, job.map { OutJob.newRoute + $0 }].compactMap({ $0 }).first(where: { s.outgoing[$0]?.isEmpty == false }) { s.open(p) }
+            else { s.path = [] }
         }
     }
 }
@@ -70,13 +91,14 @@ struct RootView: View {
             if store.configured {
                 NavigationStack(path: $store.path) {
                     SessionListView()
-                        .navigationDestination(for: String.self) { SessionView(id: $0).id($0) } // fresh view state per session: a notification tap never shows another session's draft
+                        .navigationDestination(for: String.self) { SessionView(route: $0).id($0) } // fresh view state per session: a notification tap never shows another session's draft
                 }
             } else {
                 SetupView()
             }
         }
         .background(Theme.bg.ignoresSafeArea())
+        .alert("Something went wrong", isPresented: Binding(get: { store.trouble != nil }, set: { if !$0 { store.trouble = nil } })) { Button("OK") {} } message: { Text(store.trouble ?? "") }
         .environment(\.openURL, OpenURLAction { store.follow($0) ? .handled : .systemAction })
         .onChange(of: phase) { _, p in
             // Covered for a moment (a prompt, Control Center) is not away: a load on its way goes on.

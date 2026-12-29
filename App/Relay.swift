@@ -75,6 +75,21 @@ enum Relay {
 
     // One sealed round trip. Returns the PC's status, content and any "more parts" details.
     private static func roundTrip(method: String, path: String, contentType: String?, fileName: String?, body: Data, timeout: TimeInterval) async throws -> (status: Int, header: [String: Any], body: Data) {
+        let s = try sealed(method: method, path: path, contentType: contentType, fileName: fileName, body: body, timeout: timeout)
+        var req = s.request
+        req.httpBody = s.envelope
+        let (data, resp) = try await API.shared.session.data(for: req, delegate: LoadWatch.current)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw APIError.signedOut }
+        if status != 200 {
+            let e = (try? JSONDecoder().decode(OkReply.self, from: data))?.error
+            throw APIError.server(e ?? "The relay said \(status).")
+        }
+        return try opened(data, id: s.id)
+    }
+
+    // A request sealed for the PC, and the answer to it opened, for whoever carries them.
+    static func sealed(method: String, path: String, contentType: String?, fileName: String?, body: Data, timeout: TimeInterval) throws -> (request: URLRequest, envelope: Data, id: String) {
         guard let base = Keychain.get("relayUrl"), let pcId = Keychain.get("relayPcId"), let token = Keychain.get("relayToken"),
               let url = URL(string: "\(base)/r/\(pcId)") else { throw APIError.signedOut }
         let (k, deviceId) = try key()
@@ -88,14 +103,11 @@ enum Relay {
         req.httpMethod = "POST"
         req.setValue("Device \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try E2E.envelope(k, deviceId: deviceId, header: header, body: body)
-        let (data, resp) = try await API.shared.session.data(for: req, delegate: LoadWatch.current)
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 401 { throw APIError.signedOut }
-        if status != 200 {
-            let e = (try? JSONDecoder().decode(OkReply.self, from: data))?.error
-            throw APIError.server(e ?? "The relay said \(status).")
-        }
+        return (req, try E2E.envelope(k, deviceId: deviceId, header: header, body: body), reqId)
+    }
+
+    static func opened(_ data: Data, id reqId: String) throws -> (status: Int, header: [String: Any], body: Data) {
+        let (k, _) = try key()
         guard !data.isEmpty else { throw APIError.server("Your PC would not open this request. If it keeps happening, unpair and pair again.") }
         let (h, b) = try E2E.unframe(try E2E.open(k, data, aad: "res:" + reqId))
         return ((h["s"] as? Int) ?? 0, h, b)

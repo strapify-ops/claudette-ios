@@ -2,30 +2,22 @@ import SwiftUI
 import UserNotifications
 import WidgetKit
 
-// A message sent from the phone that the transcript hasn't shown yet.
+// A message or new session sent from the phone that the PC's own list or transcript hasn't shown yet.
 struct Outgoing: Identifiable, Hashable {
-    let id = UUID()
+    let id: UUID
     var text: String
+    var files = 0
+    var model: String?        // set for a new session
+    var effort: String?
+    var state: State = .sending
     var sentText: String?
-    var state: State
     var progress: Double = 0
+    var note: String?         // where it is right now
     var error: String?
     var at = Date()
 
     enum State: Hashable { case uploading, sending, sent, failed }
-}
-
-// A new session sent from the phone: in the list at once, red if the PC never started it.
-struct PendingNew: Identifiable, Hashable {
-    let id: UUID
-    var text: String
-    var model: String
-    var effort: String
-    var fast: Bool
-    var phase = "Sending…"
-    var failed = false
-    var error: String?
-    var at = Date()
+    var isNew: Bool { model != nil }
 }
 
 @MainActor
@@ -71,90 +63,127 @@ final class Store: ObservableObject {
     private var lastHealth = Date.distantPast
     @Published var pendingPairLink: String?   // a codebypass://pair link opened from the Camera app
     private var lastHostSearch = Date.distantPast
-    @Published var pendingNew: [PendingNew] = []
-    private var pendingFiles: [UUID: [Attachment]] = [:]
+    // New sessions the PC has not started yet: "new:<id>" is their place until they have an id of their own.
+    @Published var started: [String: String] = [:]
+    var pendingNew: [Outgoing] { outgoing.values.flatMap { $0 }.filter { $0.isNew && $0.state != .sent }.sorted { $0.at > $1.at } }
+    var oldPC = false        // server before 1.45: no outbox there
     var openLatestWhenLoaded = false
-    private var retryFiles: [UUID: [Attachment]] = [:]
 
     private var poll: Task<Void, Never>?
+    private var following: Task<Void, Never>?
+
+    // Something went wrong away from the screen it belongs to. Shown over everything until dismissed.
+    @Published var trouble: String?
+    func say(_ s: String) { trouble = s }
 
     init() {
-        // Sends the app never heard back about (killed or put away mid-send) come back as failed, ready to retry.
-        for (sid, text, files, dirName) in Drafts.leftoverInflight() {
-            var o = Outgoing(text: text, state: .failed)
-            o.error = "CodeBypass closed before your PC confirmed this. Retry to send it."
-            outgoing[sid, default: []].append(o)
-            retryFiles[o.id] = files
-            Drafts.clearRaw(dirName)
-            Drafts.saveInflight(o.id, session: sid, text: text, files: files)
+        if let d = UserDefaults.standard.data(forKey: "catalog"), let c = try? JSONDecoder().decode([CatalogModel].self, from: d) { catalog = c }
+        // Whatever was on its way when the app was closed goes on, or shows why it didn't.
+        for j in Outbox.shared.load() where j.doneAt == nil {
+            outgoing[j.route, default: []].append(Outgoing(id: j.id, text: j.text, files: j.files.count, model: j.new?.model, effort: j.new?.effort, state: j.error == nil ? .sending : .failed, error: j.error, at: j.at))
         }
-        // New sessions the app never heard back about come back red, ready to retry.
+        // The same from an app version before 1.29.
+        for (sid, text, files, dirName) in Drafts.leftoverInflight() { if put(sid, text: text, files: files) != nil { Drafts.clearRaw(dirName) } }
         for (id, text, files, meta) in Drafts.leftoverNew() {
             let m = meta.components(separatedBy: "\u{1}")
-            var p = PendingNew(id: id, text: text, model: m.first ?? "", effort: m.count > 1 ? m[1] : "", fast: m.count > 2 && m[2] == "1")
-            p.failed = true
-            p.error = "CodeBypass closed before your PC confirmed this. Check the list in case it started, else Retry."
-            pendingNew.append(p)
-            pendingFiles[id] = files
+            if put(OutJob.newRoute + id.uuidString, text: text, files: files, new: .init(model: m.first ?? "", effort: m.count > 1 ? m[1] : "", fast: m.count > 2 && m[2] == "1"), id: id) != nil { Drafts.clearNew(id) }
         }
     }
 
-    // MARK: new sessions
+    // MARK: sending
 
-    func startNew(text: String, files: [Attachment], model: String, effort: String, fast: Bool) {
-        let p = PendingNew(id: UUID(), text: text, model: model, effort: effort, fast: fast)
-        pendingNew.insert(p, at: 0)
-        pendingFiles[p.id] = files
-        Drafts.saveNew(p.id, text: text, files: files, meta: [model, effort, fast ? "1" : "0"].joined(separator: "\u{1}"))
-        runNew(p.id)
+    @discardableResult
+    private func put(_ route: String, text: String, files: [Attachment], new: OutJob.New? = nil, id: UUID = UUID()) -> UUID? {
+        do {
+            let j = try Outbox.shared.add(route, text: text, files: files, new: new, id: id)
+            outgoing[route, default: []].append(Outgoing(id: j.id, text: text, files: files.count, model: new?.model, effort: new?.effort, state: files.isEmpty ? .sending : .uploading))
+            follow()
+            return j.id
+        } catch {
+            say("Not sent. This phone could not save it: \(error.localizedDescription)")
+            return nil
+        }
     }
 
-    func retryNew(_ id: UUID) {
-        updateNew(id) { $0.failed = false; $0.error = nil; $0.phase = "Sending…"; $0.at = Date() }
-        runNew(id)
+    // False when it could not even be kept on the phone; the words then stay in the box.
+    @discardableResult
+    func send(to id: String, text: String, files: [Attachment]) -> Bool { put(id, text: text, files: files) != nil }
+
+    // Into the new session at once, before the PC has started it: more can be added meanwhile.
+    func startNew(text: String, files: [Attachment], model: String, effort: String, fast: Bool) -> Bool {
+        let id = UUID(), route = OutJob.newRoute + id.uuidString
+        guard put(route, text: text, files: files, new: .init(model: model, effort: effort, fast: fast), id: id) != nil else { return false }
+        path = [route]
+        return true
     }
 
-    func dismissNew(_ id: UUID) {
-        pendingNew.removeAll { $0.id == id }
-        pendingFiles[id] = nil
-        Drafts.clearNew(id)
+    func startedNew(_ j: OutJob, _ sid: String) {
+        guard started[j.route] == nil else { return }
+        started[j.route] = sid
+        let moved = outgoing.removeValue(forKey: j.route) ?? []
+        outgoing[sid, default: []].insert(contentsOf: moved, at: 0)
+        Task { await loadList() }
+    }
+
+    func retry(_ id: UUID) {
+        show(id, .sending)
+        Outbox.shared.retry(id)
+        follow()
+    }
+
+    func dismiss(_ id: UUID) {
+        for (route, list) in outgoing {
+            guard let o = list.first(where: { $0.id == id }) else { continue }
+            // What was added to a session that never started goes with it.
+            let gone = o.isNew && route.hasPrefix(OutJob.newRoute) ? list.map(\.id) : [id]
+            for g in gone { Outbox.shared.drop(g) }
+            outgoing[route] = list.filter { !gone.contains($0.id) }
+            if o.isNew, path.last == route { path.removeLast() }
+        }
     }
 
     // Back into the New session sheet to change it before sending again.
     func editNew(_ id: UUID) {
-        guard let p = pendingNew.first(where: { $0.id == id }) else { return }
-        Drafts.save("new", text: p.text, files: pendingFiles[id] ?? [])
-        dismissNew(id)
+        guard let o = pendingNew.first(where: { $0.id == id }) else { return }
+        Drafts.save("new", text: o.text, files: Outbox.shared.attachments(id))
+        dismiss(id)
         showNew = true
     }
 
-    private func updateNew(_ id: UUID, _ f: (inout PendingNew) -> Void) {
-        guard let i = pendingNew.firstIndex(where: { $0.id == id }) else { return }
-        f(&pendingNew[i])
+    func show(_ id: UUID, _ state: Outgoing.State, progress: Double = 0, note: String? = nil, error: String? = nil, full: String? = nil) {
+        for (route, list) in outgoing {
+            guard let i = list.firstIndex(where: { $0.id == id }) else { continue }
+            var o = list[i]
+            o.state = state; o.progress = progress; o.note = note; o.error = error
+            if let full { o.sentText = full }
+            if o != list[i] { outgoing[route]![i] = o }
+        }
+        // Marked sent, then the PC found that it never showed up in the session.
+        if state == .failed, !outgoing.values.contains(where: { $0.contains { $0.id == id } }), let j = Outbox.shared.jobs[id] {
+            outgoing[j.sid ?? j.route, default: []].append(Outgoing(id: id, text: j.text, files: j.files.count, model: j.new?.model, effort: j.new?.effort, state: .failed, sentText: full, error: error, at: j.at))
+        }
+    }
+    // The signal is the trouble, not the message: it says so and goes on trying.
+    func note(_ j: OutJob, _ why: String) {
+        for list in outgoing.values { if let o = list.first(where: { $0.id == j.id }) { show(j.id, o.state, progress: o.progress, note: "\(why) Still trying.", full: o.sentText) } }
     }
 
-    private func runNew(_ id: UUID) {
-        guard let p = pendingNew.first(where: { $0.id == id }) else { return }
-        let files = pendingFiles[id] ?? []
-        let bg = UIApplication.shared.beginBackgroundTask(withName: "new") {}
-        Task {
-            defer { UIApplication.shared.endBackgroundTask(bg) }
-            do {
-                var paths: [String] = []
-                if !files.isEmpty {
-                    updateNew(id) { $0.phase = "Uploading 0%. Keep CodeBypass open." }
-                    paths = try await uploadAll(files) { f in self.updateNew(id) { $0.phase = "Uploading \(Int(f * 100))%. Keep CodeBypass open." } }
-                }
-                updateNew(id) { $0.phase = "Sent. Starting on your PC…" }
-                let sid = try await API.shared.newSession(text: withPaths(p.text, paths), model: p.model, effort: p.effort, fast: p.fast)
-                await loadList()
-                dismissNew(id)
-                if let sid, path.isEmpty { open(sid) }
-            } catch {
-                updateNew(id) { $0.failed = true; $0.error = error.localizedDescription }
-                await checkPopups()
+    // Asks the PC how they are doing while any is on its way.
+    func follow() {
+        guard following == nil else { return }
+        following = Task { [weak self] in
+            while !Task.isCancelled, !Outbox.shared.jobs.isEmpty {
+                await Outbox.shared.tick()
+                try? await Task.sleep(for: .seconds(Outbox.shared.open.isEmpty ? 10 : 1.5))
             }
+            self?.following = nil
         }
+    }
+
+    func archive(_ id: String, _ action: String) async {
+        do { try await API.shared.archive(id, action) }
+        catch { say("\(["archive": "Not archived", "unarchive": "Not restored"][action] ?? "Not changed"): \(error is URLError ? LoadWatch.why(error) : error.localizedDescription)") }
+        await loadList()
     }
 
     func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
@@ -168,7 +197,8 @@ final class Store: ObservableObject {
     }
 
     func open(_ id: String) {
-        if path.last != id { path = [id] }
+        guard path.last.map({ started[$0] ?? $0 }) != id else { return }
+        path = [id]
     }
 
     // A link to another session in a reply, written [its title](#local_<id>), which iOS can't open by itself.
@@ -196,6 +226,7 @@ final class Store: ObservableObject {
                 try? await Task.sleep(for: .seconds(self?.lastLoad == nil ? 1 : 5))
             }
         }
+        follow()
         if !Demo.on { askForPush() }
     }
 
@@ -204,7 +235,6 @@ final class Store: ObservableObject {
 
     func background() {
         poll?.cancel(); poll = nil
-        poll = nil
         // Replies sent just now should leave the widget too.
         WidgetCenter.shared.reloadAllTimelines()
     }
@@ -229,7 +259,8 @@ final class Store: ObservableObject {
                 openLatestWhenLoaded = false
                 open(latest.id)
             }
-            if catalog.isEmpty, let c = try? await API.shared.models() { catalog = c }
+            if catalog.isEmpty, let c = try? await API.shared.models() { took(c) }
+            else if !readCatalog, let c = try? await API.shared.models() { took(c) }
             // Every few minutes: has a desktop update or the publisher switched anything off?
             if Date().timeIntervalSince(lastHealth) > 300 {
                 lastHealth = Date()
@@ -250,6 +281,12 @@ final class Store: ObservableObject {
                 if now == .relay || was == .relay { await loadList() }
             }
         }
+    }
+
+    private var readCatalog = false
+    private func took(_ c: [CatalogModel]) {
+        readCatalog = true; catalog = c
+        if let d = try? JSONEncoder().encode(c), !Demo.on { UserDefaults.standard.set(d, forKey: "catalog") }
     }
 
     func signIn(server: String, token: String) {
@@ -295,6 +332,8 @@ final class Store: ObservableObject {
             Pairing.forget()
         }
         Keychain.set("token", nil)
+        Outbox.shared.clear(); outgoing = [:]; started = [:]; oldPC = false
+        DetailStore.clear()
         PictureStore.clear()
         FileFetch.clear()
         ListStore.clear()
@@ -309,7 +348,10 @@ final class Store: ObservableObject {
 
     private func askForPush() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
-            guard ok else { return }
+            guard ok else {
+                Task { @MainActor in self.pushNote = "Notifications are off, so CodeBypass can't tell you when a message fails. Turn them on in Settings, Notifications, CodeBypass." }
+                return
+            }
             DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
         }
     }
@@ -321,62 +363,12 @@ final class Store: ObservableObject {
         } catch {
             // A dropped signal says nothing about push: try again a little later.
             if error is URLError {
-                guard tries < 20 else { return }
+                guard tries < 20 else { pushNote = "Your PC could not be told where to send notifications: \(LoadWatch.why(error))"; return }
                 try? await Task.sleep(for: .seconds(30))
                 return await sendPushToken(hex, tries: tries + 1)
             }
             pushNote = "Push not set up on your PC: \(error.localizedDescription)"
         }
-    }
-
-    // MARK: sending
-
-    func send(to id: String, text: String, files: [Attachment]) {
-        let item = Outgoing(text: text, state: files.isEmpty ? .sending : .uploading)
-        outgoing[id, default: []].append(item)
-        run(id, item.id, text: text, files: files)
-    }
-
-    // Try a failed message again: files already on the PC are not uploaded twice.
-    func retry(_ id: String, _ itemID: UUID) {
-        guard let o = outgoing[id]?.first(where: { $0.id == itemID }) else { return }
-        update(id, itemID) { $0.state = o.sentText == nil && !(retryFiles[itemID] ?? []).isEmpty ? .uploading : .sending; $0.error = nil; $0.progress = 0 }
-        if let full = o.sentText { run(id, itemID, text: full, files: [], already: true) }
-        else { run(id, itemID, text: o.text, files: retryFiles[itemID] ?? []) }
-    }
-
-    private func run(_ id: String, _ itemID: UUID, text: String, files: [Attachment], already: Bool = false) {
-        retryFiles[itemID] = files
-        Drafts.saveInflight(itemID, session: id, text: text, files: files)
-        // Keep running for a while if the app is put away mid-upload.
-        let bg = UIApplication.shared.beginBackgroundTask(withName: "send") {}
-        Task {
-            defer { UIApplication.shared.endBackgroundTask(bg) }
-            do {
-                let paths = try await uploadAll(files) { frac in self.update(id, itemID) { $0.progress = frac } }
-                let full = already ? text : withPaths(text, paths)
-                update(id, itemID) { $0.state = .sending; $0.sentText = full }
-                try await API.shared.type(id, full)
-                update(id, itemID) { $0.state = .sent; $0.at = Date() }
-                retryFiles[itemID] = nil
-                Drafts.clearInflight(itemID)
-            } catch {
-                update(id, itemID) { $0.state = .failed; $0.error = error.localizedDescription }
-                await checkPopups()
-            }
-        }
-    }
-
-    func update(_ id: String, _ itemID: UUID, _ f: (inout Outgoing) -> Void) {
-        guard var list = outgoing[id], let i = list.firstIndex(where: { $0.id == itemID }) else { return }
-        f(&list[i])
-        outgoing[id] = list
-    }
-
-    func dismiss(_ id: String, _ itemID: UUID) {
-        outgoing[id]?.removeAll { $0.id == itemID }
-        retryFiles[itemID] = nil
-        Drafts.clearInflight(itemID)
     }
 
     // Sent messages leave once their text shows in the transcript (or after 10 minutes).
@@ -390,6 +382,7 @@ final class Store: ObservableObject {
             let plain = normalise(cleanAttachmentLines(o.sentText ?? o.text, hasImages: true))
             return !(users.contains(normalise(o.sentText ?? o.text)) || users.contains(plain) || (!o.text.isEmpty && users.contains { $0.hasPrefix(normalise(o.text)) }))
         }
+        for o in list where !keep.contains(o) { Outbox.shared.forget(o.id) }
         if keep.count != list.count { outgoing[id] = keep }
     }
 
