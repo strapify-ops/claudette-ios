@@ -179,6 +179,8 @@ final class Store: ObservableObject {
     func foreground() {
         guard configured else { return }
         poll?.cancel()
+        // The list as it was last time, until the PC answers: on a weak signal that can take a while.
+        if sessions.isEmpty && !Demo.on { sessions = ListStore.load() }
         poll = Task { [weak self] in
             // Home Wi-Fi or away? Decide before the first request so it doesn't wait on a dead address.
             await Transport.shared.refresh(force: true)
@@ -199,7 +201,7 @@ final class Store: ObservableObject {
     func loadList() async {
         do {
             sessions = try await API.shared.sessions()
-            if !Demo.on { SpotlightIndex.update(sessions) }
+            if !Demo.on { SpotlightIndex.update(sessions); ListStore.save(sessions) }
             if openLatestWhenLoaded, let latest = sessions.filter({ !$0.archived }).max(by: { ($0.lastMessageAt ?? $0.activity ?? 0) < ($1.lastMessageAt ?? $1.activity ?? 0) }) {
                 openLatestWhenLoaded = false
                 open(latest.id)
@@ -273,6 +275,7 @@ final class Store: ObservableObject {
         }
         Keychain.set("token", nil)
         PictureStore.clear()
+        ListStore.clear()
         poll?.cancel()
         sessions = []
         path = []
@@ -391,5 +394,28 @@ final class Tally: @unchecked Sendable {
         sent[i] = s
         if t > 0 { total[i] = t }
         return Double(sent.reduce(0, +)) / Double(max(1, total.reduce(0, +)))
+    }
+}
+
+// The session list on disk, so the app opens with the last one instead of an empty page.
+// Written at most every 30 seconds, off the main thread; removed on sign-out.
+enum ListStore {
+    private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("sessions.json")
+    private static let queue = DispatchQueue(label: "sessions-list")
+    private static var savedAt = Date.distantPast
+
+    static func load() -> [Session] {
+        guard let d = try? Data(contentsOf: file) else { return [] }
+        // "Working" was true then, not now.
+        return ((try? JSONDecoder().decode([Session].self, from: d)) ?? []).map { var s = $0; s.working = false; return s }
+    }
+    static func save(_ list: [Session]) {
+        guard Date().timeIntervalSince(savedAt) > 30 else { return }
+        savedAt = Date()
+        queue.async { if let d = try? JSONEncoder().encode(list) { try? d.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } }
+    }
+    static func clear() {
+        savedAt = .distantPast
+        queue.async { try? FileManager.default.removeItem(at: file) }
     }
 }

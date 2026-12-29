@@ -168,6 +168,10 @@ struct SessionListView: View {
             if let e = store.listError {
                 Text(e).font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card)
             }
+            if store.lastLoad == nil && store.listError == nil && query.isEmpty {
+                HStack(spacing: 8) { ProgressView(); Text(store.sessions.isEmpty ? "Loading your sessions…" : "Updating…").foregroundStyle(.secondary) }
+                    .font(.footnote).listRowBackground(Theme.card)
+            }
             ForEach(store.healthProblems, id: \.self) { p in
                 Label(p, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card)
             }
