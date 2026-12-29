@@ -169,8 +169,7 @@ struct SessionListView: View {
                 Text(e).font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card)
             }
             if store.lastLoad == nil && store.listError == nil && query.isEmpty {
-                HStack(spacing: 8) { ProgressView(); Text(store.sessions.isEmpty ? "Loading your sessions…" : "Updating…").foregroundStyle(.secondary) }
-                    .font(.footnote).listRowBackground(Theme.card)
+                LoadingNote(watch: store.watch, title: store.sessions.isEmpty ? "Loading your sessions" : "Updating").listRowBackground(Theme.card)
             }
             ForEach(store.healthProblems, id: \.self) { p in
                 Label(p, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card)
@@ -229,8 +228,11 @@ struct SessionListView: View {
         .task(id: query) { await search() }
         .refreshable { await store.loadList(); await store.checkPopups() }
         .safeAreaInset(edge: .top) {
-            Picker("", selection: $tab) { Text("Active").tag(0); Text("Scheduled").tag(1); Text("Archived").tag(2) }
-                .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6).background(Theme.bg)
+            VStack(spacing: 0) {
+                Picker("", selection: $tab) { Text("Active").tag(0); Text("Scheduled").tag(1); Text("Archived").tag(2) }
+                    .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6)
+                StaleNote(watch: store.watch).padding(.bottom, 6)
+            }.background(Theme.bg)
         }
         .overlay(alignment: .bottomTrailing) {
             if query.isEmpty {   // it would cover the search results

@@ -89,7 +89,7 @@ enum Relay {
         req.setValue("Device \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         req.httpBody = try E2E.envelope(k, deviceId: deviceId, header: header, body: body)
-        let (data, resp) = try await API.shared.session.data(for: req)
+        let (data, resp) = try await API.shared.session.data(for: req, delegate: LoadWatch.current)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 { throw APIError.signedOut }
         if status != 200 {

@@ -212,6 +212,105 @@ enum APIError: LocalizedError {
     }
 }
 
+// What the phone's list needs to be up to date: all of it, or only what changed (server 1.44+).
+struct ListChange: Codable {
+    var tag: String?
+    var all: [Session]?
+    var changed: [Session]?
+    var gone: [String]?
+}
+
+// What a request to the PC is doing right now, for a screen that waits on it: how long, how much has
+// arrived, and what went wrong last time. Found through LoadWatch.current by whatever sends the request.
+final class LoadWatch: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    @TaskLocal static var current: LoadWatch?
+
+    struct Look {
+        var line: String
+        var more: String?
+        var part: Double?       // 0 to 1, once the size is known
+        var stalled: Bool
+        var waited: TimeInterval
+        var sinceUpdate: TimeInterval?   // since the last answer, nil before the first
+    }
+
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+    private var since: Date?          // waiting since; nil when the last request was answered
+    private var asked = Date(), moved = Date(), got: Int64 = 0
+    private var tries = 0, last: String?, answered: Date?
+    private var looking = false, relay = false
+
+    private func locked<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
+
+    func run<T>(_ work: () async throws -> T) async throws -> T {
+        locked {
+            if since == nil { since = Date(); tries = 0; last = nil }
+            tries += 1; task = nil; looking = false; relay = false; asked = Date(); moved = asked; got = 0
+        }
+        do {
+            let r = try await Self.$current.withValue(self, operation: work)
+            locked { since = nil; answered = Date(); task = nil; last = nil }
+            return r
+        } catch {
+            // Stopped on purpose (Try again, or the app came back): not a try that failed.
+            let onPurpose = error is CancellationError || (error as? URLError)?.code == .cancelled
+            locked { task = nil; if onPurpose { tries -= 1 } else { last = Self.why(error) } }
+            throw error
+        }
+    }
+
+    // The app was away: time spent there is not waiting.
+    func woke() { locked { if since != nil { since = Date() }; if answered != nil { answered = Date() }; asked = Date(); moved = asked } }
+    func look(for relayed: Bool) { locked { looking = !relayed; relay = relayed; asked = Date(); moved = asked } }
+    func again() { locked { task }?.cancel() }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        locked { self.task = task; looking = false; asked = Date(); moved = asked; got = 0 }
+    }
+
+    func look(_ now: Date) -> Look? {
+        locked {
+            guard let since else { return nil }
+            var l = Look(line: "", stalled: false, waited: now.timeIntervalSince(since), sinceUpdate: answered.map { now.timeIntervalSince($0) })
+            func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+            if let task, let r = task.response as? HTTPURLResponse {
+                let n = task.countOfBytesReceived
+                if n != got { got = n; moved = now }
+                let quiet = Int(now.timeIntervalSince(moved))
+                // Counted unpacked, so held against the unpacked size when the PC packed the answer.
+                let packed = r.value(forHTTPHeaderField: "Content-Encoding") != nil
+                let whole = r.value(forHTTPHeaderField: packed ? "X-Size" : "Content-Length").flatMap { Int64($0) } ?? 0
+                l.stalled = quiet >= 5
+                if whole > 0 { l.part = min(1, Double(n) / Double(whole)) }
+                let amount = whole > 0 ? "\(size(min(n, whole))) of \(size(whole))" : size(n)
+                l.line = l.stalled ? "Stopped at \(amount). Nothing for \(quiet) s." : "Receiving \(amount)…"
+            } else if task != nil {
+                let s = Int(now.timeIntervalSince(asked))
+                l.stalled = s >= 8
+                l.line = l.stalled ? "No answer from your PC for \(s) s. The signal may be weak." : s < 2 ? "Asking your PC…" : "Waiting for your PC to answer… \(s) s"
+            } else {
+                l.line = looking ? "Looking for your PC…" : tries > 0 && last != nil ? "Trying again…" : "Asking your PC…"
+            }
+            if let last { l.more = "Try \(tries). Before: \(last)" }
+            if relay { l.more = [l.more, "Going through the relay."].compactMap { $0 }.joined(separator: " ") }
+            return l
+        }
+    }
+
+    // What went wrong, in words that say where to look.
+    static func why(_ e: Error) -> String {
+        switch (e as? URLError)?.code {
+        case .timedOut?: return "No answer in time."
+        case .networkConnectionLost?: return "The connection dropped."
+        case .notConnectedToInternet?, .dataNotAllowed?, .internationalRoamingOff?: return "This phone has no internet."
+        case .cannotConnectToHost?: return "Your PC is there, but CodeBypass is not running on it."
+        case .cannotFindHost?, .dnsLookupFailed?: return "Your PC was not found."
+        default: return e.localizedDescription
+        }
+    }
+}
+
 final class API {
     static let shared = API()
 
@@ -266,7 +365,7 @@ final class API {
     }
 
     private func direct(_ req: URLRequest) async throws -> (Data, Int) {
-        let (d, r) = try await session.data(for: rebased(req))
+        let (d, r) = try await session.data(for: rebased(req), delegate: LoadWatch.current)
         return (d, (r as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
@@ -277,18 +376,21 @@ final class API {
         let t = Transport.shared
         if t.route == .relay {
             // Once a minute, see whether the PC is reachable directly again.
-            if await t.refresh() == .relay { return try await Relay.perform(req) }
+            if await t.refresh() == .relay { LoadWatch.current?.look(for: true); return try await Relay.perform(req) }
             return try await direct(req)
         }
         do { return try await direct(req) }
         catch let e as URLError where e.code != .cancelled && t.relayReady {
-            if await t.refresh(force: true) == .relay { return try await Relay.perform(req) }
+            LoadWatch.current?.look(for: false)
+            if await t.refresh(force: true) == .relay { LoadWatch.current?.look(for: true); return try await Relay.perform(req) }
             throw e
         }
     }
 
-    func get<T: Decodable>(_ path: String, as: T.Type) async throws -> T {
-        let (d, status) = try await send(try request(path))
+    func get<T: Decodable>(_ path: String, as: T.Type, timeout: TimeInterval = 60) async throws -> T {
+        var req = try request(path)
+        req.timeoutInterval = timeout
+        let (d, status) = try await send(req)
         try check(d, status)
         return try JSONDecoder().decode(T.self, from: d)
     }
@@ -306,9 +408,18 @@ final class API {
     }
 
     func sessions() async throws -> [Session] { try await get("/api/sessions", as: [Session].self) }
+    // have: the tag of the list the phone holds. The demo and an older server answer with the plain list.
+    func sessions(have: String) async throws -> ListChange {
+        var req = try request("/api/sessions?have=\(Self.escaped(have))")
+        req.timeoutInterval = 20
+        let (d, status) = try await send(req)
+        try check(d, status)
+        if let all = try? JSONDecoder().decode([Session].self, from: d) { return ListChange(all: all) }
+        return try JSONDecoder().decode(ListChange.self, from: d)
+    }
     // at: the time of a message to show, wherever it is in the session.
     func detail(_ id: String, at: String? = nil) async throws -> Detail {
-        try await get("/api/sessions/\(id)?limit=300" + (at.map { "&at=\(Self.escaped($0))" } ?? ""), as: Detail.self)
+        try await get("/api/sessions/\(id)?limit=300" + (at.map { "&at=\(Self.escaped($0))" } ?? ""), as: Detail.self, timeout: 20)
     }
     static func escaped(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
     func suggest(_ id: String) async throws -> String { try await get("/api/sessions/\(id)/suggest", as: Suggestion.self).text ?? "" }

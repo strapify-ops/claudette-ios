@@ -57,6 +57,7 @@ struct SessionView: View {
     @FocusState private var focused: Bool
     @State private var viewing: ViewedAttachment?   // the picture open full screen, if any
     @State private var reading: URL?   // the PDF or other file open, if any
+    @State private var watch = LoadWatch()   // how the messages are coming along
     @State private var linked: LinkedFile?   // the file link just tapped, until it opens
     @Environment(\.scenePhase) private var scenePhase
     // Bumped when the app comes back to the front: rebuilding the list fixes iOS leaving it
@@ -145,7 +146,7 @@ struct SessionView: View {
                     } else if let error {
                         Text(error).foregroundStyle(.orange)
                     } else {
-                        ProgressView().frame(maxWidth: .infinity).padding(40)
+                        LoadingNote(watch: watch, title: "Opening this session").padding(.vertical, 24)
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -188,6 +189,7 @@ struct SessionView: View {
                 } else if old.isEmpty { placed(); proxy.scrollTo("end", anchor: .bottom) } else if atEnd { toEnd(proxy) }
             }
             .onChange(of: scenePhase) { _, phase in
+                if phase == .active { watch.woke() }
                 guard phase == .active, atEnd else { return }   // reading further up: come back to the same place
                 listID += 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { proxy.scrollTo("end", anchor: .bottom) }
@@ -202,7 +204,10 @@ struct SessionView: View {
             return .handled
         })
         .overlay(alignment: .top) {
-            if let linked { LinkedFileNote(link: linked, sessionID: id) { self.linked = nil } }
+            VStack(spacing: 0) {
+                if let linked { LinkedFileNote(link: linked, sessionID: id) { self.linked = nil } }
+                if detail != nil { StaleNote(watch: watch).padding(.top, 6) }
+            }
         }
         .fullScreenCover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { reading = nil } })) {
             if let reading { FileViewer(url: reading) { self.reading = nil } }
@@ -255,7 +260,7 @@ struct SessionView: View {
             if let j = store.jumps.removeValue(forKey: id) { jump = j; asking = j.ts; hand.jumping = true; placing = true }
             while !Task.isCancelled {
                 await load()
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                try? await Task.sleep(for: .seconds(detail == nil && self.error == nil ? 1 : 3))
             }
         }
     }
@@ -308,7 +313,7 @@ struct SessionView: View {
             // Reading the end of the session again: from here on it is an ordinary open session.
             if atEnd, !hand.jumping, detail?.newer == 0 { asking = nil }
             let asked = asking
-            var d = try await API.shared.detail(id, at: asked)
+            var d = try await watch.run { try await API.shared.detail(id, at: asked) }
             guard asked == asking else { return }   // went back to the latest while this was on its way
             // While reading further up, messages that drop out of the PC's last 300 stay on screen:
             // taking them off the top would move the text being read.
@@ -328,7 +333,7 @@ struct SessionView: View {
         } catch {
             if (error as? URLError)?.code == .cancelled || error is CancellationError { return }
             if case APIError.server("not found") = error { self.error = "This session is no longer on your PC."; return }
-            self.error = error.localizedDescription
+            self.error = error is URLError ? nil : error.localizedDescription   // a bad signal: the loading note says so
         }
     }
 

@@ -79,7 +79,8 @@ struct RootView: View {
         .background(Theme.bg.ignoresSafeArea())
         .environment(\.openURL, OpenURLAction { store.follow($0) ? .handled : .systemAction })
         .onChange(of: phase) { _, p in
-            if p == .active { store.foreground() } else { store.background() }
+            // Covered for a moment (a prompt, Control Center) is not away: a load on its way goes on.
+            if p == .active { store.resume() } else if p == .background { store.background() }
         }
         .onAppear { store.foreground() }
         // The iPhone Camera app opens a scanned pairing code here.

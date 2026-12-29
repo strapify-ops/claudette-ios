@@ -58,6 +58,9 @@ final class Store: ObservableObject {
     @Published var configured = API.shared.isConfigured
     @Published var sessions: [Session] = []
     @Published var listError: String?
+    let watch = LoadWatch()              // how the list is coming along
+    private var known: [Session] = []    // the list as the PC last sent it, and its tag
+    private var listTag = "0"
     @Published var path: [String] = []
     @Published var outgoing: [String: [Outgoing]] = [:]
     @Published var pushNote: String?
@@ -178,30 +181,50 @@ final class Store: ObservableObject {
 
     func foreground() {
         guard configured else { return }
-        poll?.cancel()
+        poll?.cancel(); poll = nil
         // The list as it was last time, until the PC answers: on a weak signal that can take a while.
-        if sessions.isEmpty && !Demo.on { sessions = ListStore.load() }
+        watch.woke()
+        if sessions.isEmpty && !Demo.on {
+            (listTag, known) = ListStore.load()
+            sessions = known.map { var s = $0; s.working = false; return s }   // "working" was true then, not now
+        }
         poll = Task { [weak self] in
             // Home Wi-Fi or away? Decide before the first request so it doesn't wait on a dead address.
             await Transport.shared.refresh(force: true)
             while !Task.isCancelled {
                 await self?.loadList()
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await Task.sleep(for: .seconds(self?.lastLoad == nil ? 1 : 5))
             }
         }
         if !Demo.on { askForPush() }
     }
 
+    // Back in front: starts again only when it had stopped.
+    func resume() { if poll == nil { foreground() } else { watch.woke() } }
+
     func background() {
-        poll?.cancel()
+        poll?.cancel(); poll = nil
+        poll = nil
         // Replies sent just now should leave the widget too.
         WidgetCenter.shared.reloadAllTimelines()
     }
 
     func loadList() async {
         do {
-            sessions = try await API.shared.sessions()
-            if !Demo.on { SpotlightIndex.update(sessions); ListStore.save(sessions) }
+            let had = listTag
+            let c = try await watch.run { try await API.shared.sessions(have: had) }
+            guard had == listTag else { return }   // another load was quicker
+            if let all = c.all { known = all } else {
+                var new = Dictionary((c.changed ?? []).map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+                let gone = Set(c.gone ?? [])
+                known = known.filter { !gone.contains($0.id) }.map { new.removeValue(forKey: $0.id) ?? $0 }
+                known += (c.changed ?? []).filter { new[$0.id] != nil }
+            }
+            listTag = c.tag ?? "0"
+            sessions = known
+            listError = nil
+            lastLoad = Date()
+            if !Demo.on { SpotlightIndex.update(sessions); ListStore.save(known, tag: listTag) }
             if openLatestWhenLoaded, let latest = sessions.filter({ !$0.archived }).max(by: { ($0.lastMessageAt ?? $0.activity ?? 0) < ($1.lastMessageAt ?? $1.activity ?? 0) }) {
                 openLatestWhenLoaded = false
                 open(latest.id)
@@ -212,15 +235,13 @@ final class Store: ObservableObject {
                 lastHealth = Date()
                 if let h = try? await API.shared.get("/api/health", as: HealthReply.self) { healthProblems = h.problems ?? [] }
             }
-            listError = nil
-            lastLoad = Date()
         } catch APIError.signedOut {
             // "Remove this phone" on the PC: back to the pairing screen.
             if Pairing.isPaired { signOut(tellPC: false); return }
             listError = APIError.signedOut.localizedDescription
         } catch {
             if (error as? URLError)?.code == .cancelled { return }
-            listError = "Can't reach your PC: \(error.localizedDescription)"
+            listError = error is URLError ? nil : error.localizedDescription   // a bad signal: the note at the top says so
             // Away from home Wi-Fi the PC may answer on another of its addresses.
             if Pairing.isPaired, Date().timeIntervalSince(lastHostSearch) > 15 {
                 lastHostSearch = Date()
@@ -251,7 +272,7 @@ final class Store: ObservableObject {
 
     func leaveDemo() {
         Demo.on = false
-        poll?.cancel()
+        poll?.cancel(); poll = nil
         pushNote = nil
         sessions = []
         path = []
@@ -277,7 +298,8 @@ final class Store: ObservableObject {
         PictureStore.clear()
         FileFetch.clear()
         ListStore.clear()
-        poll?.cancel()
+        known = []; listTag = "0"; lastLoad = nil
+        poll?.cancel(); poll = nil
         sessions = []
         path = []
         configured = false
@@ -292,11 +314,17 @@ final class Store: ObservableObject {
         }
     }
 
-    func sendPushToken(_ hex: String) async {
+    func sendPushToken(_ hex: String, tries: Int = 0) async {
         do {
             try await API.shared.registerPush(hex)
             pushNote = nil
         } catch {
+            // A dropped signal says nothing about push: try again a little later.
+            if error is URLError {
+                guard tries < 20 else { return }
+                try? await Task.sleep(for: .seconds(30))
+                return await sendPushToken(hex, tries: tries + 1)
+            }
             pushNote = "Push not set up on your PC: \(error.localizedDescription)"
         }
     }
@@ -401,19 +429,20 @@ final class Tally: @unchecked Sendable {
 // The session list on disk, so the app opens with the last one instead of an empty page.
 // Written at most every 30 seconds, off the main thread; removed on sign-out.
 enum ListStore {
-    private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("sessions.json")
+    private static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("sessions.json")   // not Caches: iOS may empty that
     private static let queue = DispatchQueue(label: "sessions-list")
     private static var savedAt = Date.distantPast
 
-    static func load() -> [Session] {
-        guard let d = try? Data(contentsOf: file) else { return [] }
-        // "Working" was true then, not now.
-        return ((try? JSONDecoder().decode([Session].self, from: d)) ?? []).map { var s = $0; s.working = false; return s }
+    static func load() -> (String, [Session]) {
+        guard let d = try? Data(contentsOf: file), let c = try? JSONDecoder().decode(ListChange.self, from: d), let all = c.all else { return ("0", []) }
+        return (c.tag ?? "0", all)
     }
-    static func save(_ list: [Session]) {
+    static func save(_ list: [Session], tag: String) {
         guard Date().timeIntervalSince(savedAt) > 30 else { return }
         savedAt = Date()
-        queue.async { if let d = try? JSONEncoder().encode(list) { try? d.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } }
+        queue.async { if let d = try? JSONEncoder().encode(ListChange(tag: tag, all: list)) {
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? d.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } }
     }
     static func clear() {
         savedAt = .distantPast
