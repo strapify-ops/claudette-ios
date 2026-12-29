@@ -28,7 +28,7 @@ enum Theme {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        _ = Store.shared     // what was on its way goes on, also when iOS starts the app unseen
+        Store.shared.begin()     // what was on its way goes on, also when iOS starts the app unseen
         return true
     }
 

@@ -112,14 +112,15 @@ final class Outbox: NSObject {
     // MARK: sending
 
     // Throws when the phone itself can't keep it (a full disk): nothing was sent then.
-    func add(_ route: String, text: String, files: [Attachment], new: OutJob.New? = nil, id: UUID = UUID()) throws -> OutJob {
+    func add(_ route: String, text: String, files: [Attachment], new: OutJob.New? = nil, id: UUID = UUID(), error: String? = nil) throws -> OutJob {
         let before = jobs.values.filter { $0.route == route && $0.doneAt == nil && $0.error == nil }.max { $0.at < $1.at }
-        let j = OutJob(id: id, route: route, text: text, files: files.map { .init(name: $0.name, size: $0.data.count) }, new: new, prev: before?.id)
+        var j = OutJob(id: id, route: route, text: text, files: files.map { .init(name: $0.name, size: $0.data.count) }, new: new, prev: before?.id)
+        j.error = error     // kept, but it waits for Retry
         try FileManager.default.createDirectory(at: dir(id), withIntermediateDirectories: true)
         for (i, f) in files.enumerated() { try f.data.write(to: dir(id).appendingPathComponent("f\(i)"), options: .atomic) }
         try JSONEncoder().encode(j).write(to: dir(id).appendingPathComponent("job.json"), options: .atomic)
         jobs[id] = j
-        go(j)
+        if error == nil { go(j) }
         return j
     }
 
