@@ -57,6 +57,7 @@ struct SessionView: View {
     @FocusState private var focused: Bool
     @State private var viewing: ViewedAttachment?   // the picture open full screen, if any
     @State private var reading: URL?   // the PDF or other file open, if any
+    @State private var linked: LinkedFile?   // the file link just tapped, until it opens
     @Environment(\.scenePhase) private var scenePhase
     // Bumped when the app comes back to the front: rebuilding the list fixes iOS leaving it
     // pushed up with an empty grey area until the owner scrolled (29 Nov).
@@ -71,6 +72,24 @@ struct SessionView: View {
     @State private var asking: String?     // its time, while the PC is asked for the part around it
 
     private var session: Session? { detail?.session ?? store.session(id) }
+
+    private func open(link url: URL) {
+        let mine = LinkedFile(name: url.path.isEmpty ? url.absoluteString : (url.path as NSString).lastPathComponent)
+        linked = mine
+        Task {
+            // Closed, or another link tapped meanwhile: this one no longer opens by itself.
+            do {
+                let f = try await API.shared.linkedFile(session: id, link: url.absoluteString)
+                guard linked?.id == mine.id else { return }
+                linked?.name = f.name
+                linked?.key = f.k
+                let file = try await FileFetch.shared.get(f, session: id)
+                guard linked?.id == mine.id else { return }
+                linked = nil
+                reading = file
+            } catch { if linked?.id == mine.id { linked?.error = error.localizedDescription } }
+        }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -176,6 +195,15 @@ struct SessionView: View {
         }
         .environment(\.openImage, { viewing = ViewedAttachment(id: UUID(), image: $0) })
         .environment(\.openFile, { reading = $0 })
+        // A link in a reply to a file on the PC, which iOS can't open by itself.
+        .environment(\.openURL, OpenURLAction { url in
+            guard LinkedFile.isFile(url) else { return store.follow(url) ? .handled : .systemAction }
+            open(link: url)
+            return .handled
+        })
+        .overlay(alignment: .top) {
+            if let linked { LinkedFileNote(link: linked, sessionID: id) { self.linked = nil } }
+        }
         .fullScreenCover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { reading = nil } })) {
             if let reading { FileViewer(url: reading) { self.reading = nil } }
         }
@@ -786,6 +814,46 @@ struct PendingNote: View {
         } else {
             Text(archive ? "Archiving on your PC…" : "Restoring on your PC…").font(.footnote).foregroundStyle(.secondary)
         }
+    }
+}
+
+// A tapped link to a file on the PC, on its way to the viewer.
+struct LinkedFile: Equatable {
+    let id = UUID()
+    var name: String
+    var key: String?      // once the PC has said which file it is
+    var error: String?
+
+    // A path: no scheme at all, a drive letter (C:/…), or file://. "#…" alone is a link inside the app.
+    static func isFile(_ u: URL) -> Bool {
+        guard let s = u.scheme else { return !u.path.isEmpty && u.host == nil }
+        // "server.js:42" reads as a scheme "server.js": a file and its line.
+        if s.contains("."), u.absoluteString.dropFirst(s.count + 1).allSatisfy({ $0.isNumber || $0 == "-" || $0 == ":" }) { return true }
+        return s.count == 1 || s.lowercased() == "file"
+    }
+}
+
+private struct LinkedFileNote: View {
+    let link: LinkedFile
+    let sessionID: String
+    let close: () -> Void
+    @ObservedObject private var fetch = FileFetch.shared
+    var body: some View {
+        let done = link.key.flatMap { fetch.progress["\(sessionID)/\($0)"] } ?? 0
+        HStack(spacing: 10) {
+            if link.error == nil { ProgressView() } else { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(link.name).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text(link.error ?? (done > 0 ? "Downloading… \(Int(done * 100))%" : "Opening…")).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }.padding(.vertical, 8)
+            Spacer(minLength: 0)
+            Button(action: close) { Image(systemName: "xmark").font(.footnote.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                .buttonStyle(.plain).accessibilityLabel("Dismiss")
+        }
+        .padding(.leading, 12)
+        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 12))
+        .shadow(radius: 6)
+        .padding(.horizontal, 12).padding(.top, 6)
     }
 }
 

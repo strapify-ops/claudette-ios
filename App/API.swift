@@ -357,6 +357,24 @@ final class API {
         return d
     }
 
+    // The file on the PC a link in a reply points to (server 1.42+). Small, so a dropped signal is tried again.
+    func linkedFile(session id: String, link: String) async throws -> Message.SentFile {
+        var req = try request("/api/sessions/\(id)/link?u=\(link.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")")
+        req.timeoutInterval = 12
+        var drops = 0
+        while true {
+            do {
+                let (d, status) = try await send(req)
+                try check(d, status)
+                return try JSONDecoder().decode(Message.SentFile.self, from: d)
+            } catch let e as URLError {
+                drops += 1
+                guard drops < 5 else { throw e }
+                try await Task.sleep(for: .seconds(drops))
+            }
+        }
+    }
+
     // Uploads one file and returns the path it landed at on the PC.
     func upload(_ file: Attachment, progress: @escaping (Int64, Int64) -> Void) async throws -> String {
         var req = try request("/api/upload", method: "POST")
