@@ -208,6 +208,7 @@ struct SessionView: View {
         .environment(\.openFile, { reading = $0 })
         // A link in a reply to a file on the PC, which iOS can't open by itself.
         .environment(\.openURL, OpenURLAction { url in
+            if OnPC.wants(url) { OnPC.shared.open(url); return .handled }
             guard LinkedFile.isFile(url) else { return store.follow(url) ? .handled : .systemAction }
             open(link: url)
             return .handled
@@ -215,6 +216,7 @@ struct SessionView: View {
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
                 if let linked { LinkedFileNote(link: linked, sessionID: id) { self.linked = nil } }
+                OnPCNote()
                 if detail != nil { StaleNote(watch: watch, kept: kept != nil).padding(.top, 6) }
             }
         }
