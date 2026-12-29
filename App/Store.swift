@@ -78,15 +78,33 @@ final class Store: ObservableObject {
 
     init() {
         if let d = UserDefaults.standard.data(forKey: "catalog"), let c = try? JSONDecoder().decode([CatalogModel].self, from: d) { catalog = c }
+    }
+
+    // Once, after `shared` exists. Never from init: the outbox asks for Store.shared, and asking for it
+    // while it is still being made stops the app at launch (1.29.0 did, with a message left from 1.28).
+    private var begun = false
+    func begin() {
+        guard !begun else { return }
+        begun = true
         // Whatever was on its way when the app was closed goes on, or shows why it didn't.
-        for j in Outbox.shared.load() where j.doneAt == nil {
-            outgoing[j.route, default: []].append(Outgoing(id: j.id, text: j.text, files: j.files.count, model: j.new?.model, effort: j.new?.effort, state: j.error == nil ? .sending : .failed, error: j.error, at: j.at))
-        }
-        // The same from an app version before 1.29.
-        for (sid, text, files, dirName) in Drafts.leftoverInflight() { if put(sid, text: text, files: files) != nil { Drafts.clearRaw(dirName) } }
+        var jobs = Outbox.shared.load()
+        // What an app before 1.29 never heard back about. It may have arrived, so it waits for a tap on Retry.
+        var left = Drafts.leftoverInflight().map { (route: $0.0, text: $0.1, files: $0.2, new: nil as OutJob.New?, id: UUID(), done: $0.3) }
         for (id, text, files, meta) in Drafts.leftoverNew() {
             let m = meta.components(separatedBy: "\u{1}")
-            if put(OutJob.newRoute + id.uuidString, text: text, files: files, new: .init(model: m.first ?? "", effort: m.count > 1 ? m[1] : "", fast: m.count > 2 && m[2] == "1"), id: id) != nil { Drafts.clearNew(id) }
+            left.append((OutJob.newRoute + id.uuidString, text, files, .init(model: m.first ?? "", effort: m.count > 1 ? m[1] : "", fast: m.count > 2 && m[2] == "1"), id, ""))
+        }
+        for l in left {
+            // Every launch of 1.29.0 that stopped here left one more copy behind.
+            for j in jobs where j.route == l.route && j.text == l.text { Outbox.shared.forget(j.id) }
+            jobs.removeAll { $0.route == l.route && $0.text == l.text }
+            do {
+                jobs.append(try Outbox.shared.add(l.route, text: l.text, files: l.files, new: l.new, id: l.id, error: "CodeBypass closed before your PC confirmed this. Check that it isn't there already, then Retry."))
+                if l.new == nil { Drafts.clearRaw(l.done) } else { Drafts.clearNew(l.id) }
+            } catch { say("This phone could not keep an earlier message: \(error.localizedDescription)") }
+        }
+        for j in jobs where j.doneAt == nil {
+            outgoing[j.route, default: []].append(Outgoing(id: j.id, text: j.text, files: j.files.count, model: j.new?.model, effort: j.new?.effort, state: j.error == nil ? .sending : .failed, error: j.error, at: j.at))
         }
     }
 
