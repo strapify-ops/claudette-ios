@@ -53,6 +53,7 @@ final class Outbox: NSObject {
     private var sent: [String: Int64] = [:]               // bytes on their way per piece
     private var arrived: [UUID: Set<String>] = [:]
     private var moved: [UUID: Date] = [:]
+    private var trouble: [UUID: (at: Date, why: String)] = [:]    // a piece that did not get through
     private var handing: Set<UUID> = []
     private var ready = false, ticking = false
     private var store: Store { Store.shared }
@@ -137,7 +138,7 @@ final class Outbox: NSObject {
     // Shown in the session, so there is nothing left to follow.
     func forget(_ id: UUID) {
         for (k, t) in tasks where self.id(k) == id { t.cancel(); tasks[k] = nil }
-        jobs[id] = nil; arrived[id] = nil; moved[id] = nil
+        jobs[id] = nil; arrived[id] = nil; moved[id] = nil; trouble[id] = nil
         calm(id)
         try? FileManager.default.removeItem(at: dir(id))
     }
@@ -256,8 +257,10 @@ final class Outbox: NSObject {
             if let m = moved[id], Date().timeIntervalSince(m) > 30 {      // stuck: by whichever route works now
                 for (k, t) in tasks where self.id(k) == id { t.cancel(); tasks[k] = nil }
             }
-            queuePieces(j, have: got)
-            store.show(id, .uploading, progress: part(j))
+            // After a failed piece a short rest, and the reason on the screen, in place of trying nonstop.
+            let t = trouble[id].flatMap { Date().timeIntervalSince($0.at) < 8 ? $0 : nil }
+            if t == nil { queuePieces(j, have: got) }
+            store.show(id, .uploading, progress: part(j), note: t.map { "\($0.why) Still trying." })
         case "queued", "sending":
             calm(id)
             store.show(id, .sending, note: v.error ?? (j.new != nil ? "Starting on your PC…" : j.route.hasPrefix(OutJob.newRoute) ? "On your PC. Goes in once the session has started." : "On your PC, being typed in…"), full: v.full)
@@ -348,12 +351,14 @@ final class Outbox: NSObject {
             hand(id)
         } else if status == 200 {
             arrived[id, default: []].insert(k.dropFirst(37).description)
-            moved[id] = Date()
+            moved[id] = Date(); trouble[id] = nil
             if let j = jobs[id] {
                 if j.files.enumerated().allSatisfy({ i, f in (0..<Self.pieces(f.size)).allSatisfy { arrived[id]!.contains("\(i)|\($0)") } }) && j.handed { calm(id) }
                 store.show(id, .uploading, progress: part(j))
             }
-        }   // any other end: tick() asks the PC which pieces it has, and sends the rest again
+        } else {    // tick() asks the PC which pieces it has, and sends the rest again
+            trouble[id] = (Date(), error.map(LoadWatch.why) ?? (status == 0 ? "The relay could not reach your PC." : Self.reason(body, status)))
+        }
     }
 
     // MARK: reminders
