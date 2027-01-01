@@ -29,7 +29,7 @@ struct UsageLimit: Codable, Identifiable, Hashable {
         return pct / e
     }
 }
-struct UsageReply: Codable { var limits: [UsageLimit]?; var error: String? }
+struct UsageReply: Codable { var limits: [UsageLimit]?; var error: String?; var stale: Bool?; var note: String? }   // stale: an old reading, and why
 
 extension API {
     func usage() async throws -> UsageReply {
@@ -102,7 +102,7 @@ struct UsageSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if let e = reply?.error { Text(e).foregroundStyle(.orange) }
+                if let e = reply?.error ?? (reply?.stale == true ? reply?.note : nil) { Text(e).font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card) }
                 ForEach(reply?.limits ?? []) { l in
                     HStack(spacing: 14) {
                         ZStack {

@@ -17,6 +17,7 @@ struct Session: Codable, Identifiable, Hashable {
     var kind: String?
     var summary: String?
     var needsAction: String?
+    var stopped: String?   // it broke off on an error, and why (server 1.48.1+)
     var working: Bool?
     var pending: String?
     var pendingError: String?
@@ -107,7 +108,21 @@ struct OkReply: Codable {
 struct Suggestion: Codable { var text: String? }
 
 // The PC's own check of what works with its Claude desktop app version.
-struct HealthReply: Codable { var desktop: String?; var problems: [String]? }
+struct HealthReply: Codable {
+    var desktop: String?; var problems: [String]?; var login: PCLogin?; var actions: [String: Action]?
+    struct Action: Codable { var status: String? }
+}
+
+// Whether Claude itself is still signed in on the PC (server 1.48+).
+struct PCLogin: Codable, Hashable {
+    var state: String?      // ok, soon = asks for a new sign-in but still works, out = nothing runs, unknown
+    var why: String?        // expired, signed out, approve, payment
+    var page: Bool?         // its sign-in page is open on the PC
+    var line: String?       // all of that in words
+    var waiting: Int?       // messages held on the PC until it works again
+    var out: Bool { state == "out" }
+    var ask: Bool { out || state == "soon" }
+}
 
 // One row of the desktop's model menu (server /api/models, read from its model catalog).
 struct CatalogModel: Codable, Hashable, Identifiable {

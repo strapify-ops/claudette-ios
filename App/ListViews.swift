@@ -171,6 +171,7 @@ struct SessionListView: View {
             if store.lastLoad == nil && store.listError == nil && query.isEmpty {
                 LoadingNote(watch: store.watch, title: store.sessions.isEmpty ? "Loading your sessions" : "Updating").listRowBackground(Theme.card)
             }
+            if let l = store.pcLogin, !l.out { SignInCard(l: l).listRowBackground(Theme.card) }
             ForEach(store.healthProblems, id: \.self) { p in
                 Label(p, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange).listRowBackground(Theme.card)
             }
@@ -232,7 +233,14 @@ struct SessionListView: View {
                 Picker("", selection: $tab) { Text("Active").tag(0); Text("Scheduled").tag(1); Text("Archived").tag(2) }
                     .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6)
                 StaleNote(watch: store.watch).padding(.bottom, 6)
-            }.background(Theme.bg)
+                // Nothing runs on the PC until he has done this, so it stays in view while the list scrolls.
+                if let l = store.pcLogin, l.out {
+                    SignInCard(l: l).padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 12).padding(.bottom, 6)
+                }
+                OnPCNote().padding(.bottom, OnPC.shared.page == nil && OnPC.shared.error == nil ? 0 : 6)
+            }.background(Theme.bg, ignoresSafeAreaEdges: .horizontal)   // not upwards: there it hid the title on an iPhone with the camera on top
         }
         .overlay(alignment: .bottomTrailing) {
             if query.isEmpty {   // it would cover the search results
@@ -255,6 +263,9 @@ struct SessionListView: View {
                         Text(Transport.shared.route == .relay ? "Connected through the relay (encrypted end to end)" : "Connected directly to your PC")
                     }
                     Button { Task { await store.checkPopups(say: true) } } label: { Label("Popups on my PC", systemImage: "macwindow.badge.plus") }
+                    if store.suggestOff {
+                        Button { OnPC.shared.signInForSuggestions() } label: { Label("Turn suggested replies back on", systemImage: "text.badge.plus") }
+                    }
                     if Demo.on {
                         Button("Leave the demo") { store.leaveDemo() }
                     } else {
@@ -274,7 +285,7 @@ struct SessionRow: View {
     private var status: (String, Color)? {
         if let p = s.pending { return (s.pendingError.map { "Archive failed: \($0)" } ?? (p == "archive" ? "Archiving…" : "Restoring…"), s.pendingError == nil ? .secondary : .red) }
         if s.isWorking { return ("Working…", Theme.accent) }
-        if let n = s.needsAction, !n.isEmpty { return ("Needs you: \(n)", .yellow) }
+        if let n = s.needsAction, !n.isEmpty { return (s.stopped == nil ? "Needs you: \(n)" : n, .yellow) }
         return nil
     }
 
@@ -432,6 +443,7 @@ struct NewSessionView: View {
                             Button { Task { await start() } } label: {
                                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
                             }
+                            .accessibilityLabel("Start the session")
                             .disabled(!canStart)
                         }
                     }

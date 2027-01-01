@@ -144,6 +144,10 @@ struct SessionView: View {
                                 Spacer()
                                 StopButton(sessionID: id)
                             }.font(.footnote)
+                        } else if let why = d.session.stopped {
+                            StoppedCard(why: why, sent: (store.outgoing[id] ?? []).contains { $0.state != .failed }) {
+                                if store.send(to: id, text: "Continue where you stopped.", files: []) { latest(proxy) }
+                            }
                         } else if let n = d.session.needsAction, !n.isEmpty {
                             NeedsYouCard(text: n)
                         }
@@ -182,14 +186,17 @@ struct SessionView: View {
                 }.animation(.easeOut(duration: 0.15), value: atEnd)
             }
             .safeAreaInset(edge: .bottom) {
-                Composer(sessionID: id, text: $text, files: $files, suggestion: suggestion) {
-                    let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !t.isEmpty || !files.isEmpty else { return }
-                    guard store.send(to: id, text: t, files: files) else { return }
-                    text = ""
-                    files = []
-                    suggestion = ""
-                    latest(proxy)
+                VStack(spacing: 0) {
+                    if let l = store.pcLogin, l.out { SignInCard(l: l, slim: true).padding(.horizontal, 12).padding(.vertical, 5).background(Theme.userBubble) }
+                    Composer(sessionID: id, text: $text, files: $files, suggestion: suggestion) {
+                        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !t.isEmpty || !files.isEmpty else { return }
+                        guard store.send(to: id, text: t, files: files) else { return }
+                        text = ""
+                        files = []
+                        suggestion = ""
+                        latest(proxy)
+                    }
                 }
             }
             .onChange(of: lastSig) { old, _ in
@@ -541,6 +548,7 @@ struct Composer: View {
                     Button(action: send) {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 32))
                     }
+                    .accessibilityLabel("Send")
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty)
                 }
             }
@@ -992,6 +1000,30 @@ struct NeedsYouCard: View {
             Text(text).font(.body).foregroundStyle(.black)
             Text("Reply below, or answer on your PC.").font(.caption).foregroundStyle(.black.opacity(0.7))
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.yellow, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+// The session broke off in the middle of its work (Claude was signed out, a limit, no internet), which looked like an end.
+struct StoppedCard: View {
+    let why: String
+    let sent: Bool      // something is on its way to it already
+    let go: () -> Void
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("This session stopped halfway", systemImage: "exclamationmark.bubble.fill").font(.subheadline.weight(.bold))
+                Text(why).font(.footnote)
+            }.fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if !sent {
+                Button("Continue", action: go).font(.subheadline.weight(.semibold)).foregroundStyle(.yellow)
+                    .padding(.horizontal, 14).padding(.vertical, 9).background(.black, in: Capsule()).buttonStyle(.plain)
+            }
+        }
+        .foregroundStyle(.black)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.yellow, in: RoundedRectangle(cornerRadius: 14))

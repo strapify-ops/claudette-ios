@@ -34,6 +34,10 @@ final class Demo {
             ["id": "local_demo-4", "title": "Upgrade dependencies", "project": "shop-api", "archived": true, "created": ms(3000), "activity": ms(2900), "lastMessageAt": ms(2900),
              "model": "claude-haiku-5-5", "effort": "low", "summary": "12 packages upgraded, no breaking changes", "needsAction": "", "working": false],
         ]
+        if UserDefaults.standard.string(forKey: "demoLogin") == "out" {
+            sessions[0]["stopped"] = "Claude was signed out on your PC"
+            sessions[0]["needsAction"] = "Stopped halfway: Claude was signed out on your PC"
+        }
         let sent: [[String: Any]] = [["k": "f1", "name": "weekly-sales.png", "image": true]]
         messages = [
             "local_demo-1": [
@@ -79,6 +83,7 @@ final class Demo {
         guard let i = index(id) else { return }
         sessions[i]["activity"] = ms(0); sessions[i]["lastMessageAt"] = ms(0)
         if let working { sessions[i]["working"] = working }
+        if working == true { sessions[i]["stopped"] = nil; sessions[i]["needsAction"] = "" }
         if let summary { sessions[i]["summary"] = summary }
     }
 
@@ -138,6 +143,14 @@ final class Demo {
             let reset = Self.iso.string(from: Date().addingTimeInterval(3 * 86400))
             let limit: [String: Any] = ["id": "seven_day", "name": "Weekly, all models", "pct": 38, "resetsAt": reset]
             return (json(["limits": [limit]]), 200)
+        }
+        // Claude signed out on the PC, for a look at it: launch with -demoLogin out (or soon, payment).
+        if path == "/api/health" || path == "/api/login/open" {
+            let want = UserDefaults.standard.string(forKey: "demoLogin") ?? "ok"
+            if post { return (json(["ok": true, "none": true, "note": "This is the demo, so no PC is asked. With your own PC paired, Claude's sign-in page opens there."]), 200) }
+            let login: [String: Any] = want == "ok" ? ["state": "ok", "page": false, "waiting": 0]
+                : ["state": want == "soon" ? "soon" : "out", "why": want == "payment" ? "payment" : "expired", "page": false, "line": "demo", "waiting": want == "out" ? 2 : 0]
+            return (json(["problems": want == "ok" ? [] : ["demo"], "login": login, "actions": ["suggest": ["status": want == "soon" ? "check" : "ok"]]]), 200)
         }
         if path == "/api/popups" { return (jsonArray([]), 200) }
         if path == "/api/upload" { return (json(["ok": true, "path": "C:\\Users\\you\\uploads\\photo.jpg", "size": 1]), 200) }

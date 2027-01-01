@@ -60,7 +60,22 @@ final class Store: ObservableObject {
     @Published var catalog: [CatalogModel] = []
     @Published var showNew = false
     @Published var healthProblems: [String] = []   // what the PC says is not working right now (server 1.30+)
+    @Published var pcLogin: PCLogin?               // Claude's own sign-in there, while it needs the owner
+    @Published var suggestOff = false              // suggested replies have a sign-in of their own there, and it ended (server 1.48.2+)
     private var lastHealth = Date.distantPast
+
+    // Every few minutes, and every few seconds while Claude is signed out there, so the card goes as soon as he is done.
+    func checkHealth(now: Bool = false) async {
+        guard now || Date().timeIntervalSince(lastHealth) > (pcLogin?.out == true ? 8 : 300) else { return }
+        lastHealth = Date()
+        guard let h = try? await API.shared.get("/api/health", as: HealthReply.self) else { return }
+        let l = h.login?.ask == true ? h.login : nil
+        if l != pcLogin { pcLogin = l }
+        let p = (h.problems ?? []).filter { $0 != l?.line }   // the card says that one
+        if p != healthProblems { healthProblems = p }
+        let off = h.login != nil && h.actions?["suggest"]?.status == "check"
+        if off != suggestOff { suggestOff = off }
+    }
     @Published var pendingPairLink: String?   // a codebypass://pair link opened from the Camera app
     private var lastHostSearch = Date.distantPast
     // New sessions the PC has not started yet: "new:<id>" is their place until they have an id of their own.
@@ -249,7 +264,11 @@ final class Store: ObservableObject {
     }
 
     // Back in front: starts again only when it had stopped.
-    func resume() { if poll == nil { foreground() } else { watch.woke() } }
+    // He may come straight from signing in on the PC, so that is asked first.
+    func resume() {
+        if poll == nil { foreground() } else { watch.woke() }
+        if configured { Task { await checkHealth(now: true) } }
+    }
 
     func background() {
         poll?.cancel(); poll = nil
@@ -279,11 +298,7 @@ final class Store: ObservableObject {
             }
             if catalog.isEmpty, let c = try? await API.shared.models() { took(c) }
             else if !readCatalog, let c = try? await API.shared.models() { took(c) }
-            // Every few minutes: has a desktop update or the publisher switched anything off?
-            if Date().timeIntervalSince(lastHealth) > 300 {
-                lastHealth = Date()
-                if let h = try? await API.shared.get("/api/health", as: HealthReply.self) { healthProblems = h.problems ?? [] }
-            }
+            await checkHealth()
         } catch APIError.signedOut {
             // "Remove this phone" on the PC: back to the pairing screen.
             if Pairing.isPaired { signOut(tellPC: false); return }
@@ -330,6 +345,7 @@ final class Store: ObservableObject {
         poll?.cancel(); poll = nil
         pushNote = nil
         sessions = []
+        pcLogin = nil; healthProblems = []; suggestOff = false; lastHealth = .distantPast   // those were that PC's
         path = []
         configured = API.shared.isConfigured
         if configured { foreground() }
@@ -358,6 +374,7 @@ final class Store: ObservableObject {
         known = []; listTag = "0"; lastLoad = nil
         poll?.cancel(); poll = nil
         sessions = []
+        pcLogin = nil; healthProblems = []; suggestOff = false; lastHealth = .distantPast   // those were that PC's
         path = []
         configured = false
     }
