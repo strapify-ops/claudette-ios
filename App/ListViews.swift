@@ -411,6 +411,8 @@ struct NewSessionView: View {
     @State private var error: String?
     @State private var busy = false
     @State private var adding = false
+    @State private var cursor = 0
+    @State private var box = BoxHandle()
 
     var body: some View {
         NavigationStack {
@@ -430,13 +432,12 @@ struct NewSessionView: View {
                     }
                     ModelPicker(catalog: store.catalog, model: $model, effort: $effort, fast: $fast)
                     AttachmentBar(files: $files)
-                    CommandMenu(text: $text, sessionID: nil)
                     VStack(spacing: 0) {
-                        AttachMenu(open: $adding, files: $files, text: $text)
+                        AttachMenu(open: $adding, files: $files, box: box)
                         // Same box as the reply composer: attach menu (photos, files, camera) and Paste of images/files.
                         HStack(alignment: .bottom, spacing: 8) {
                             AttachButton(open: $adding)
-                            PasteTextView(text: $text, placeholder: "What should Claude do?", maxLines: 12) { files.append(contentsOf: $0) }
+                            PasteTextView(text: $text, cursor: $cursor, handle: box, placeholder: "What should Claude do?", maxLines: 12) { files.append(contentsOf: $0) }
                                 .frame(minHeight: 90, alignment: .top)
                                 .padding(.horizontal, 8).padding(.vertical, 2)
                                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
@@ -449,6 +450,11 @@ struct NewSessionView: View {
                     }
                 }
                 .padding()
+            }
+            // Right above the keyboard: on the page it pushed the box under it, and a long text pushed the list out of sight.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                CommandMenu(typed: SlashCommand.typed(text, at: cursor), box: box, sessionID: nil, tallest: 184, resized: box.showCursor)
+                    .padding(.horizontal).padding(.vertical, 6).background(Theme.bg)
             }
             .background(Theme.bg)
             .navigationTitle("New session")

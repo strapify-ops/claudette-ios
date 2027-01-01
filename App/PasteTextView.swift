@@ -6,18 +6,66 @@ import UniformTypeIdentifiers
 // screenshots and files from the clipboard and turns them into attachments.
 struct PasteTextView: View {
     @Binding var text: String
+    @Binding var cursor: Int      // where the cursor stands; while words are selected, where it stood before
+    let handle: BoxHandle
     var placeholder: String
     var maxLines: CGFloat = 8
     let onFiles: ([Attachment]) -> Void
 
     var body: some View {
-        PasteBox(text: $text, placeholder: placeholder, maxLines: maxLines, onFiles: onFiles)
+        PasteBox(text: $text, cursor: $cursor, handle: handle, placeholder: placeholder, maxLines: maxLines, onFiles: onFiles)
             .padding(.horizontal, -PasteBoxView.room.width).padding(.vertical, -PasteBoxView.room.height)
+    }
+}
+
+// Lets the "/" list and the + row write into the box where the cursor stands, the way typing does: the words around it
+// stay, and undo works.
+@MainActor final class BoxHandle {
+    fileprivate weak var box: PastingTextView?
+
+    // A picked name takes the place of what was typed of it, and the cursor goes behind the space after it.
+    func put(_ name: String, over range: NSRange) {
+        guard let box, NSMaxRange(range) <= (box.text as NSString).length else { return }
+        let after = NSMaxRange(range), s = box.text as NSString
+        let spaced = after < s.length && CharacterSet.whitespaces.contains(Unicode.Scalar(s.character(at: after)) ?? "x")
+        write(name + (spaced ? "" : " "), over: range, cursor: range.location + (name as NSString).length + 1)
+    }
+
+    // The + row's Skills: a "/" where the cursor stands, or at the end while the keyboard is away. The list opens with it.
+    func slash() {
+        guard let box else { return }
+        let s = box.text as NSString, at = box.isFirstResponder ? NSMaxRange(box.selectedRange) : s.length
+        if SlashCommand.typed(box.text, at: at)?.q == "" { box.selectedRange = NSRange(location: at, length: 0); return }   // one stands there already
+        let free = at == 0 || CharacterSet.whitespacesAndNewlines.contains(Unicode.Scalar(s.character(at: at - 1)) ?? "x")
+        write(free ? "/" : " /", over: NSRange(location: at, length: 0), cursor: at + (free ? 1 : 2))
+    }
+
+    // On a page that scrolls: bring the line being typed back into sight, once something above the keyboard took its room.
+    // Without animation: an animated scroll makes the title bar (Cancel, Start) go away on a folded Duo.
+    func showCursor() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let box = self?.box, let at = box.selectedTextRange?.end else { return }
+            var v = box.superview
+            while let s = v, !(s is UIScrollView) { v = s.superview }
+            guard let page = v as? UIScrollView else { return }
+            page.scrollRectToVisible(box.convert(box.caretRect(for: at), to: page).insetBy(dx: 0, dy: -10), animated: false)
+        }
+    }
+
+    private func write(_ new: String, over range: NSRange, cursor: Int) {
+        guard let box, let a = box.position(from: box.beginningOfDocument, offset: range.location),
+              let b = box.position(from: a, offset: range.length), let r = box.textRange(from: a, to: b) else { return }
+        box.replace(r, withText: new)
+        box.selectedRange = NSRange(location: min(cursor, (box.text as NSString).length), length: 0)
+        box.delegate?.textViewDidChange?(box)
+        box.scrollRangeToVisible(box.selectedRange)
     }
 }
 
 private struct PasteBox: UIViewRepresentable {
     @Binding var text: String
+    @Binding var cursor: Int
+    let handle: BoxHandle
     var placeholder: String
     var maxLines: CGFloat
     let onFiles: ([Attachment]) -> Void
@@ -34,12 +82,19 @@ private struct PasteBox: UIViewRepresentable {
         v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         v.onFiles = onFiles
         v.placeholderLabel.text = placeholder
+        handle.box = v
         return outer
     }
 
     func updateUIView(_ outer: PasteBoxView, context: Context) {
         let v = outer.box
-        if v.text != text { v.text = text }
+        handle.box = v
+        if v.text != text {
+            context.coordinator.isUpdating = true
+            v.text = text
+            context.coordinator.isUpdating = false
+            context.coordinator.tell(v, later: true)
+        }
         v.onFiles = onFiles
         v.placeholderLabel.text = placeholder
         v.placeholderLabel.isHidden = !text.isEmpty
@@ -58,9 +113,21 @@ private struct PasteBox: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: PasteBox
+        var isUpdating = false
         init(_ p: PasteBox) { parent = p }
+        // While typing this comes before textViewDidChange, which tells by itself: told now, a screen update in between
+        // would still hold the old text and put that back into the box.
+        func textViewDidChangeSelection(_ tv: UITextView) { if !isUpdating, tv.text == parent.text { tell(tv) } }
+        // Where the cursor stands now. Not in the middle of a screen update: then right after it. Not while words are
+        // selected: a "/" list that closed then would move the page, and the Copy menu would go away with it.
+        func tell(_ tv: UITextView, later: Bool = false) {
+            if later { DispatchQueue.main.async { [weak self, weak tv] in if let tv { self?.tell(tv) } }; return }
+            guard tv.selectedRange.length == 0 else { return }
+            if parent.cursor != tv.selectedRange.location { parent.cursor = tv.selectedRange.location }
+        }
         func textViewDidChange(_ tv: UITextView) {
             parent.text = tv.text
+            tell(tv)
             (tv as? PastingTextView)?.placeholderLabel.isHidden = !tv.text.isEmpty
             tv.superview?.invalidateIntrinsicContentSize()
         }

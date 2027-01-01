@@ -5,7 +5,9 @@ struct SlashCommand: Codable, Hashable, Identifiable {
     var name: String
     var about: String?
     var kind: String?
+    var first: Bool?      // starts only as the first thing in a message (server 1.50+)
     var id: String { name }
+    var onlyFirst: Bool { kind == "command" || first == true }
     // "anthropic-skills:pdf" reads as "pdf", with where it comes from beside it.
     var short: String { name.split(separator: ":").last.map(String.init) ?? name }
     var source: String? {
@@ -15,10 +17,30 @@ struct SlashCommand: Codable, Hashable, Identifiable {
         return UUID(uuidString: parts[0]) != nil ? "Connector" : parts[0].replacingOccurrences(of: "-", with: " ").capitalized
     }
 
-    // What is being typed after the "/", or nil once it is no longer just a command name.
-    static func query(_ text: String) -> String? {
-        guard text.hasPrefix("/"), !text.contains(where: \.isWhitespace) else { return nil }
-        return String(text.dropFirst()).lowercased()
+    // The "/name" being typed where the cursor stands, anywhere in the message: at its start, or after a space or a new
+    // line. Nil in "and/or", a web address or a path, and once the name is finished.
+    struct Typed: Equatable {
+        let range: NSRange      // from the "/" to the cursor, counted like UITextView does
+        let q: String
+        let rest: String        // what of the word stands behind the cursor
+        let isFirst: Bool
+        // What a picked name takes the place of: the rest of the word only when it is the rest of that name.
+        func taken(by c: SlashCommand) -> NSRange {
+            let all = q + rest.lowercased()
+            guard !rest.isEmpty, c.name.lowercased().hasPrefix(all) || c.short.lowercased().hasPrefix(all) else { return range }
+            return NSRange(location: range.location, length: range.length + (rest as NSString).length)
+        }
+    }
+    static func typed(_ text: String, at cursor: Int) -> Typed? {
+        let s = text as NSString
+        guard cursor > 0, cursor <= s.length else { return nil }
+        let space = s.rangeOfCharacter(from: .whitespacesAndNewlines, options: .backwards, range: NSRange(location: 0, length: cursor))
+        let from = space.location == NSNotFound ? 0 : NSMaxRange(space)
+        let range = NSRange(location: from, length: cursor - from), word = s.substring(with: range)
+        guard word.hasPrefix("/"), word.dropFirst().allSatisfy({ $0.isLetter || $0.isNumber || "-_:.".contains($0) }) else { return nil }
+        let end = s.rangeOfCharacter(from: .whitespacesAndNewlines, range: NSRange(location: cursor, length: s.length - cursor)).location
+        let rest = s.substring(with: NSRange(location: cursor, length: (end == NSNotFound ? s.length : end) - cursor))
+        return Typed(range: range, q: word.dropFirst().lowercased(), rest: rest, isFirst: s.substring(to: from).allSatisfy(\.isWhitespace))
     }
 
     static func matches(_ all: [SlashCommand], _ q: String) -> [SlashCommand] {
@@ -35,27 +57,31 @@ struct SlashCommand: Codable, Hashable, Identifiable {
     }
 }
 
-// Shows above the reply box while its text is "/something". A tap fills the name in, ready for
-// extra words or Send.
+// Shows above the reply box while a "/something" is being typed in it. A tap fills the name in where the cursor
+// stands, ready for more words or Send.
 struct CommandMenu: View {
-    @Binding var text: String
+    let typed: SlashCommand.Typed?
+    let box: BoxHandle
     let sessionID: String?
+    var tallest: CGFloat = 236
+    var resized: () -> Void = {}
     @State private var all: [SlashCommand] = []
     @State private var state = Phase.loading
     private enum Phase { case loading, ready, failed }
     private static var cache: [String: [SlashCommand]] = [:]
 
     var body: some View {
-        if let q = SlashCommand.query(text) {
-            let rows = SlashCommand.matches(all, q)
+        // In the middle of a message a skill works, a command of the desktop app doesn't, and a "/" that is no command
+        // (a path, 24/7) is nothing to speak about.
+        if let t = typed, case let rows = SlashCommand.matches(t.isFirst ? all : all.filter { !$0.onlyFirst }, t.q), t.isFirst || state != .ready || !rows.isEmpty {
             Group {
                 if !rows.isEmpty {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(rows) { row($0) }
+                            ForEach(rows) { row($0, t.taken(by: $0)) }
                         }
                     }
-                    .frame(height: min(CGFloat(rows.count) * 54, 236))
+                    .frame(height: min(CGFloat(rows.count) * 54, tallest))
                     .scrollDismissesKeyboard(.never)
                 } else {
                     Text(note).font(.footnote).foregroundStyle(.secondary).padding(12)
@@ -65,6 +91,8 @@ struct CommandMenu: View {
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .task(id: sessionID) { await load() }
+            .onAppear(perform: resized)
+            .onChange(of: rows.count) { resized() }
         }
     }
 
@@ -76,8 +104,8 @@ struct CommandMenu: View {
         }
     }
 
-    private func row(_ c: SlashCommand) -> some View {
-        Button { text = "/\(c.name) " } label: {
+    private func row(_ c: SlashCommand, _ range: NSRange) -> some View {
+        Button { box.put("/" + c.name, over: range) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("/" + c.short).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)

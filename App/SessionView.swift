@@ -526,6 +526,10 @@ struct Composer: View {
     let suggestion: String
     let send: () -> Void
     @State private var adding = false
+    @State private var cursor = 0
+    @State private var box = BoxHandle()
+
+    private var typed: SlashCommand.Typed? { SlashCommand.typed(text, at: cursor) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -536,13 +540,13 @@ struct Composer: View {
                     Button("Paste") { text = suggestion }.font(.footnote.weight(.semibold))
                 }
             }
-            CommandMenu(text: $text, sessionID: sessionID)
+            CommandMenu(typed: typed, box: box, sessionID: sessionID)
             AttachmentBar(files: $files)
             VStack(spacing: 0) {
-                AttachMenu(open: $adding, files: $files, text: $text)
+                AttachMenu(open: $adding, files: $files, box: box)
                 HStack(alignment: .bottom, spacing: 8) {
                     AttachButton(open: $adding)
-                    PasteTextView(text: $text, placeholder: suggestion.isEmpty ? "Reply to Claude" : suggestion) { files.append(contentsOf: $0) }
+                    PasteTextView(text: $text, cursor: $cursor, handle: box, placeholder: suggestion.isEmpty ? "Reply to Claude" : suggestion) { files.append(contentsOf: $0) }
                         .padding(.horizontal, 8).padding(.vertical, 2)
                         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
                     Button(action: send) {
@@ -559,7 +563,7 @@ struct Composer: View {
         // never lands on keys while the keyboard is still up. In the reply box the box decides, and
         // while the "/" list is open the swipe is for scrolling it.
         .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { g in
-            guard g.translation.height > 12, abs(g.translation.height) > abs(g.translation.width), SlashCommand.query(text) == nil else { return }
+            guard g.translation.height > 12, abs(g.translation.height) > abs(g.translation.width), typed == nil else { return }
             let app = UIApplication.shared
             if !app.sendAction(#selector(PastingTextView.swipedDownOnBar), to: nil, from: nil, for: nil) {
                 app.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -585,7 +589,7 @@ struct AttachButton: View {
 struct AttachMenu: View {
     @Binding var open: Bool
     @Binding var files: [Attachment]
-    @Binding var text: String
+    let box: BoxHandle
     @State private var picks: [PhotosPickerItem] = []
     @State private var showPhotos = false
     @State private var showFiles = false
@@ -602,9 +606,7 @@ struct AttachMenu: View {
                     }
                     choice("Files", "folder") { showFiles = true }
                     choice("Paste", "doc.on.clipboard") { pasteClipboard() }
-                    // Only into an empty box: a command has to be the first thing in the message.
-                    choice("Skills", "slash.circle") { text = "/" }
-                        .disabled(!text.isEmpty).opacity(text.isEmpty ? 1 : 0.35)
+                    choice("Skills", "slash.circle") { box.slash() }
                         .accessibilityLabel("Skills and commands")
                 }
                 .padding(4)
